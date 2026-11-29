@@ -24,7 +24,8 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
 - [ ] **On the VM, only the gateway may be reachable.** catalog and order trust `X-User-Id` / `X-User-Roles`,
   and `/internal/**` (catalog inventory, payment expire) has no auth. In compose: publish only the gateway port (and Grafana later),
   keep services on the internal network. Locally this is done (run-local.sh binds 127.0.0.1).
-  → Step 2.8. Optional later: a shared secret or mTLS between services (defence in depth).
+  → Done in `deploy/compose.yml` (2.8: only `127.0.0.1:8080` published). Remove once checked on the VM (`ss -tlnp`).
+  Optional later: a shared secret or mTLS between services (defence in depth).
 - [ ] **Credential stuffing over many IPs** (source: step 2.7). The login limit is per IP (5/min), so a botnet stays under
   it. Add a per-account limit (key = email from the body) and/or lockout with growing delays in auth-service. → Continuation plan.
 
@@ -33,7 +34,7 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
 - [ ] **Gateway returns 500 when a downstream service is down** (connection refused); no timeout or circuit breaker.
   → Not covered by 2.5 (that was the payment provider). Planned: Spring Cloud CircuitBreaker + timeouts on gateway routes, before 2.8.
 - [ ] **VM must not run with the `dev` profile** (it seeds 10k products). run-local.sh defaults to `dev`.
-  → Step 2.8 (compose sets the profile explicitly).
+  → Done in `deploy/compose.yml` (2.8: no `SPRING_PROFILES_ACTIVE`, so the default profile). Remove once checked on the VM.
 - [ ] **Rate limiter running open unnoticed** (source: step 2.7). With Redis down, limits are off (fail open, by design).
   Alert on Redis being unreachable / limiter errors. → Day 4 (step 4.1).
 - [ ] **No alert when messages land on a DLT** (source: step 2.4). Add a metric (DLT end offsets or a counter in

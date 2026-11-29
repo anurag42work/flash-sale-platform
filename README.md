@@ -63,6 +63,17 @@ The full stack runs on an Oracle Cloud Always Free ARM VM (Ubuntu 24.04, 2 OCPU 
 [docs/deploy/oracle-vm.md](docs/deploy/oracle-vm.md) with `scripts/vm/bootstrap.sh` (system, SSH hardening, Docker, firewall,
 Nginx + Let's Encrypt, app folder, checks).
 
+Deploying (on the VM, as `ubuntu`):
+```bash
+bash /opt/flashsale/src/scripts/vm/manual-deploy.sh   # pull, build the 5 images one by one, start, wait until healthy
+bash /opt/flashsale/src/scripts/vm/e2e-flow.sh        # register, login, order, wait for the payment decision
+```
+`deploy/compose.yml` runs Postgres, Redis, Kafka and the 5 services with a memory limit each. Only the gateway is
+published, on the VM's `127.0.0.1:8080` (reach it with `ssh -L 8080:localhost:8080 ...`). Images come from one
+`deploy/Dockerfile` (temurin 21, non-root, heap = 70 % of the container limit). Secrets are generated on the VM
+into `/opt/flashsale/.env` and `/opt/flashsale/keys` and are never in git. See
+[decision 009](docs/decisions/009-vm-deployment.md).
+
 ## Run locally
 
 Requirements: JDK 21, Docker. Maven isn't needed (the `./mvnw` wrapper downloads it).
