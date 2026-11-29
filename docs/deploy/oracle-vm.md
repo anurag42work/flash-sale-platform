@@ -1,0 +1,181 @@
+# Oracle Cloud VM runbook (Day 0)
+
+How to turn a fresh **Oracle Cloud Always Free** VM (Ampere A1, Ubuntu 24.04 aarch64, 2 OCPU / 12 GB) into the host
+for the flash-sale platform. You run every command yourself over SSH. The script is
+[`scripts/vm/bootstrap.sh`](../../scripts/vm/bootstrap.sh); this page explains what each part does, what you should
+see, and what to do when it fails.
+
+**End state (Day 0 done):** `ssh` works with your key only, `docker run --rm hello-world` works, and
+`https://<your-name>.duckdns.org` shows a placeholder page with a valid certificate.
+
+Placeholders below: `<IP>` = the VM's public IP, `<DOMAIN>` = your DuckDNS name (e.g. `my-shop.duckdns.org`).
+Never commit or paste either into chat logs that become public, and never share the private key.
+
+## 0. Before you start (Oracle console, step 0.1)
+- [ ] The instance is Ubuntu 24.04 **aarch64**, shape VM.Standard.A1.Flex, with a public IPv4.
+- [ ] VCN → Security Lists → ingress rules for TCP **80** and **443** from `0.0.0.0/0` (22 is there by default).
+      Nothing else (no 5432, 6379, 9092, 3000).
+- [ ] `ssh -i $env:USERPROFILE\.ssh\oracle-vm.key ubuntu@<IP>` logs you in.
+- [ ] DuckDNS: `<DOMAIN>` points to `<IP>`. Check from PowerShell: `Resolve-DnsName <DOMAIN>` shows `<IP>`.
+
+The public IP stays the same while the instance exists (also across reboots and stop/start). If you ever delete
+and recreate the VM, update DuckDNS.
+
+## 1. Copy the script to the VM
+From the project folder on your laptop (PowerShell):
+```powershell
+scp -i $env:USERPROFILE\.ssh\oracle-vm.key scripts\vm\bootstrap.sh ubuntu@<IP>:~/
+ssh -i $env:USERPROFILE\.ssh\oracle-vm.key ubuntu@<IP>
+```
+On the VM:
+```bash
+ls -l ~/bootstrap.sh          # the file is there
+sudo bash ~/bootstrap.sh      # without a part: prints the list of parts
+```
+- `scp` copies a file over SSH, using the same key.
+- `sudo bash file` runs the script as root (it installs packages and changes system files). The script refuses to
+  run without sudo.
+
+Run the parts **in this order**, one at a time. Each one ends with a `done` line. If a part fails, copy the last
+~30 lines of output into Claude Code. Every part can be run again safely.
+
+## 2. `system`: updates, security updates, timezone, swap
+```bash
+sudo bash ~/bootstrap.sh system
+```
+What it does:
+| Command | Why |
+|---|---|
+| `apt-get update` / `apt-get -y upgrade` | Fresh images are weeks old; install all pending updates first |
+| install `ca-certificates curl gnupg git unattended-upgrades` | Tools the next parts need; `unattended-upgrades` installs security fixes every day by itself |
+| write `/etc/apt/apt.conf.d/20auto-upgrades` | Switches that daily job on (refresh package lists + install security updates) |
+| `timedatectl set-timezone Asia/Kolkata` | Log times match your clock (override: `sudo TIMEZONE=Europe/Berlin bash ...`) |
+| `fallocate -l 4G /swapfile`, `mkswap`, `swapon`, line in `/etc/fstab` | 4 GB of disk used as overflow memory. A Maven build or a JVM spike then slows down instead of being killed. `/etc/fstab` turns it on again after a reboot |
+| `vm.swappiness=10` | Use swap only when RAM is really short (the default 60 swaps too eagerly for a server) |
+
+Check: `free -h` shows `Swap: 4.0Gi`. If the update installed a new kernel, `/var/run/reboot-required` exists:
+run `sudo reboot`, wait ~1 minute, SSH in again.
+
+## 3. `ssh`: key-only login, no root, fail2ban
+```bash
+sudo bash ~/bootstrap.sh ssh
+```
+| What | Why |
+|---|---|
+| Check that `~/.ssh/authorized_keys` isn't empty | Safety: never switch off passwords unless a key can log in |
+| `/etc/ssh/sshd_config.d/00-flashsale.conf`: `PasswordAuthentication no`, `KbdInteractiveAuthentication no`, `PermitRootLogin no`, `MaxAuthTries 3` | Bots try passwords on every public IP within minutes. With key-only login there's nothing to guess. Named `00-` because in sshd the **first** value of a setting wins, and the image has its own files there |
+| `sshd -t` before `systemctl restart ssh` | Tests the config; a broken config is never applied (that's how people lock themselves out) |
+| `fail2ban` with `[sshd] maxretry 5, findtime 10m, bantime 1h, backend systemd` | Blocks an IP for 1 hour after 5 failed logins in 10 minutes: less noise, fewer attempts |
+
+**Important:** keep your current SSH window open. Open a **second** PowerShell window and log in again with the
+same `ssh -i ...` command. Only close the first window once the second one works.
+Check: `sudo fail2ban-client status sshd` shows the jail. `ssh ubuntu@<IP>` without `-i` is refused
+(`Permission denied (publickey)`).
+
+## 4. `docker`: Docker Engine + compose plugin
+```bash
+sudo bash ~/bootstrap.sh docker
+exit                               # log out ...
+ssh -i $env:USERPROFILE\.ssh\oracle-vm.key ubuntu@<IP>    # ... and in again (from PowerShell)
+docker run --rm hello-world        # now works without sudo
+```
+| What | Why |
+|---|---|
+| Docker's GPG key in `/etc/apt/keyrings/docker.asc` + `/etc/apt/sources.list.d/docker.list` | Packages come from Docker's official repository and are checked against Docker's signing key (Ubuntu's own `docker.io` package lags behind and has no compose plugin) |
+| `docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin` | The engine, the CLI, the container runtime, the image builder, and `docker compose` |
+| `/etc/docker/daemon.json` with `max-size 10m, max-file 3` | By default container logs grow forever and can fill the disk. Now: at most 30 MB per container |
+| `usermod -aG docker ubuntu` | Run `docker` without sudo. The docker group is effectively root, so only your own user is in it |
+
+It only takes effect after logging in again (group membership is read at login).
+Check: `docker compose version` prints a version, `docker info | grep -i architecture` says `aarch64`.
+
+## 5. `firewall`: open 80/443 inside the VM
+```bash
+sudo bash ~/bootstrap.sh firewall
+```
+Oracle's Ubuntu images have their own iptables rules, and the INPUT chain ends with **`REJECT all`**. A port opened
+only in the console's security list is still blocked by the VM itself. This is the most common "why can't I
+reach my VM" trap on Oracle Cloud.
+
+| What | Why |
+|---|---|
+| `iptables -C INPUT ... --dport 80 -j ACCEPT` | Is the rule already there? (`-C` = check) Then nothing changes |
+| find the line number of the `REJECT` rule, `iptables -I INPUT <n> -p tcp -m state --state NEW --dport 80 -j ACCEPT` | Insert the allow rule **before** the REJECT (rules are read top-down, the first match wins). The same for 443 |
+| `iptables-persistent` + `netfilter-persistent save` | Writes the rules to `/etc/iptables/rules.v4`, so they're back after a reboot |
+
+Don't use `ufw` on these images (it fights with Oracle's rules).
+**Docker note:** ports *published* by Docker (`ports:` in compose) skip the INPUT chain entirely. That's why our
+compose files publish only on `127.0.0.1`, and only Nginx (80/443) faces the internet.
+Check: the printed INPUT chain shows `ACCEPT tcp dpt:80` and `dpt:443` above the `REJECT` line.
+
+## 6. `nginx <DOMAIN>`: web server with a placeholder page
+```bash
+sudo bash ~/bootstrap.sh nginx <DOMAIN>
+```
+| What | Why |
+|---|---|
+| `apt-get install nginx` | Will be the public entry point: HTTPS ends here, and it forwards to the gateway (Day 3) |
+| `/var/www/flashsale/index.html` | A placeholder, so you can see that ports, DNS and later HTTPS work |
+| `/etc/nginx/sites-available/flashsale` with `server_name <DOMAIN>`, `server_tokens off`; link in `sites-enabled`; default site removed | One site for your domain. `server_tokens off` hides the Nginx version. certbot needs a `server_name` to attach the certificate to |
+| `nginx -t` then `systemctl reload nginx` | Test first, then apply without dropping connections |
+
+Running this part again after the `https` part won't overwrite the HTTPS settings certbot added.
+Check: browse to `http://<DOMAIN>`: you see "Flash-sale platform". If not, see Troubleshooting.
+
+## 7. `https <DOMAIN> [email]`: Let's Encrypt certificate
+```bash
+sudo bash ~/bootstrap.sh https <DOMAIN> you@example.com     # or without the email
+```
+| What | Why |
+|---|---|
+| DNS check (`getent ahostsv4 <DOMAIN>`) | Prints the IP the domain points to. It must be `<IP>`, or Let's Encrypt can't reach you |
+| `apt-get install certbot python3-certbot-nginx` | The official Let's Encrypt client and its Nginx plugin |
+| `certbot --nginx -d <DOMAIN> --non-interactive --agree-tos --redirect -m <email>` | Proves you control the domain (Let's Encrypt fetches a token over port 80), gets a free 90-day certificate, adds the HTTPS server to the Nginx site, and redirects HTTP → HTTPS. The email is only used for expiry warnings; without it the script uses `--register-unsafely-without-email` |
+| `certbot renew --dry-run` + the `certbot.timer` | Renewal runs twice a day and renews ~30 days before expiry. The dry run proves it will work |
+
+Let's Encrypt limits repeated requests (5 certificates for the same name per week). If this part fails, fix the
+cause first instead of re-running it in a loop.
+Check: `https://<DOMAIN>` shows a padlock, and `http://<DOMAIN>` jumps to https.
+
+## 8. `app`: application folder
+```bash
+sudo bash ~/bootstrap.sh app
+```
+| What | Why |
+|---|---|
+| `/opt/flashsale` owned by `ubuntu` | One place for everything the platform needs on this VM |
+| `git clone https://github.com/anurag42work/flash-sale-platform.git /opt/flashsale/src` (or `git pull --ff-only` if already there) | The repo is public, so HTTPS needs no key. `--ff-only` never creates merge commits on the server |
+| `/opt/flashsale/.env`, mode `600` | Secrets (DB passwords, JWT keys) are typed in here by hand on the VM, and only `ubuntu` can read the file. They're never in git. It stays empty until step 2.8 |
+
+Layout:
+```
+/opt/flashsale/
+├── .env      (600, filled in step 2.8)
+└── src/      (git clone of the repo)
+```
+
+## 9. `check <DOMAIN>`: verify everything
+```bash
+sudo bash ~/bootstrap.sh check <DOMAIN>
+```
+Prints `OK` / `FAIL` per item: swap, timezone, automatic updates, SSH settings, fail2ban, Docker + compose +
+hello-world, ports 80/443 + saved rules, Nginx, HTTPS + redirect + renewal timer, repo, `.env` permissions.
+It ends with `All checks passed.` That's Day 0 done.
+
+## Troubleshooting
+| Symptom | Likely cause → fix |
+|---|---|
+| `ssh: connect ... timed out` | Wrong IP, instance stopped, or port 22 missing in the security list |
+| `Permission denied (publickey)` after the `ssh` part | You didn't use `-i ...oracle-vm.key`. Use the still-open first window to check `/etc/ssh/sshd_config.d/00-flashsale.conf` |
+| `UNPROTECTED PRIVATE KEY FILE` on Windows | Run the `icacls ... /inheritance:r /grant:r "$($env:USERNAME):R"` command from step 0.1 |
+| `http://<DOMAIN>` doesn't load, `curl http://localhost` on the VM works | Port 80 is blocked: check the security list ingress rule **and** `sudo iptables -L INPUT -n --line-numbers` (ACCEPT 80 must be above REJECT) |
+| certbot: `Timeout during connect (likely firewall problem)` | Same as above: Let's Encrypt couldn't reach port 80 |
+| certbot: `DNS problem: NXDOMAIN` or the wrong IP | DuckDNS isn't pointing to `<IP>` yet (it can take a minute) |
+| `docker: permission denied ... docker.sock` | You haven't logged out and in since the `docker` part |
+| `apt` "Could not get lock" | Automatic updates are running right after boot: wait a few minutes and retry |
+
+## What comes next
+- **Step 2.8:** `deploy/compose.yml` (all services + infra with memory limits, only the gateway published on
+  127.0.0.1), a Dockerfile per service, and `scripts/vm/manual-deploy.sh` (pull, build on the VM one image at a
+  time, `docker compose up -d`). Then the full flow over an SSH tunnel.
+- **Day 3:** Nginx proxies `https://<DOMAIN>` to the gateway, and GitHub Actions builds and deploys.

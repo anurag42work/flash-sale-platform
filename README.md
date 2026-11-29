@@ -57,6 +57,12 @@ scripts/dlt.sh replay order.created.DLT 0 5         # publish it again to order.
 scripts/dlt.sh replay-all order.created.DLT         # everything not replayed before
 ```
 
+## Server (Oracle Cloud VM)
+
+The full stack runs on an Oracle Cloud Always Free ARM VM (Ubuntu 24.04, 2 OCPU / 12 GB). Setting it up from scratch:
+[docs/deploy/oracle-vm.md](docs/deploy/oracle-vm.md) with `scripts/vm/bootstrap.sh` (system, SSH hardening, Docker, firewall,
+Nginx + Let's Encrypt, app folder, checks).
+
 ## Run locally
 
 Requirements: JDK 21, Docker. Maven isn't needed (the `./mvnw` wrapper downloads it).
