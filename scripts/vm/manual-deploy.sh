@@ -83,11 +83,21 @@ compose up -d --remove-orphans
 log "Waiting until every container is healthy (up to 5 minutes)"
 deadline=$(( $(date +%s) + 300 ))
 while :; do
-  unhealthy=$(compose ps --format '{{.Name}} {{.Health}}' | awk '$2 != "healthy" { print $1 "(" ($2 == "" ? "no health" : $2) ")" }')
+  unhealthy=$(compose ps --format '{{.Service}} {{.Health}}' \
+    | awk '$2 != "healthy" { printf "%s%s(%s)", sep, $1, ($2 == "" ? "no health" : $2); sep = " " }')
   [ -z "$unhealthy" ] && break
   if [ "$(date +%s)" -ge "$deadline" ]; then
     compose ps
-    die "not healthy after 5 minutes: $unhealthy. Look at: docker compose -f $COMPOSE_FILE --env-file $ENV_FILE logs <service>"
+    for entry in $unhealthy; do
+      service=${entry%%(*}
+      container=$(compose ps -q "$service")
+      log "$service: $(docker inspect "$container" \
+        --format 'restarts={{.RestartCount}} last exit code={{.State.ExitCode}} OOM-killed={{.State.OOMKilled}}')"
+      echo "  (restarts > 0 = it crashes and Docker restarts it; OOM-killed=true or exit 137 = mem_limit too small)"
+      echo "  last log lines (stack-trace lines left out):"
+      compose logs --no-log-prefix --tail=200 "$service" | grep -v '^[[:space:]]*at ' | tail -25 | sed 's/^/    /'
+    done
+    die "not healthy after 5 minutes: $unhealthy"
   fi
   echo "  waiting for: $unhealthy"
   sleep 10

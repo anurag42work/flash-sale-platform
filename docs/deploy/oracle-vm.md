@@ -254,6 +254,8 @@ initialises again with the passwords from `.env`, which still match.
 | auth-service unhealthy, log says it can't read `/keys/...` | `APP_UID`/`APP_GID` in `.env` don't match the owner of `/opt/flashsale/keys` (`ls -ln /opt/flashsale/keys`) |
 | A service unhealthy: `password authentication failed` | The password in `.env` was changed after Postgres was first initialised. Put the old value back, or reset the data (`dc down -v`, deletes everything) |
 | `dc logs <service>` shows `OutOfMemoryError` and restarts | Its `mem_limit` is too small for the load: raise it in `deploy/compose.yml` and redeploy |
+| A container stays `(health: starting)` and `dc ps` shows "Up 5 seconds" long after the deploy | It's in a **restart loop** (it crashes, Docker restarts it). `docker inspect <container> --format '{{.RestartCount}} {{.State.ExitCode}} {{.State.OOMKilled}}'`, then `dc logs --tail=80 <service>` for the first `Caused by`. `manual-deploy.sh` prints both when it times out |
+| `No implementation of the random number generator algorithm ...` (or another class missing at startup only on the VM) | The runtime image is a JRE with fewer JDK modules than the JDK the tests use (here `jdk.random`). Use an API from `java.base`, or add the module to the runtime |
 
 ## What comes next
 - **Day 3:** Nginx proxies `https://<DOMAIN>` to the gateway. GitHub Actions builds the arm64 images and deploys

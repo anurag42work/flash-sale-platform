@@ -35,6 +35,9 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
   → Not covered by 2.5 (that was the payment provider). Planned: Spring Cloud CircuitBreaker + timeouts on gateway routes, before 2.8.
 - [ ] **VM must not run with the `dev` profile** (it seeds 10k products). run-local.sh defaults to `dev`.
   → Done in `deploy/compose.yml` (2.8: no `SPRING_PROFILES_ACTIVE`, so the default profile). Remove once checked on the VM.
+- [ ] **Start every built image once in CI** (source: step 2.8). Tests run on a full JDK; the runtime image is a JRE with fewer
+  modules (`jdk.random` missing crashed payment-service on the VM). A CI job that starts each image and waits for
+  readiness (with Testcontainers or a small compose) catches this before deploy. → Day 3 (step 3.2).
 - [ ] **Rate limiter running open unnoticed** (source: step 2.7). With Redis down, limits are off (fail open, by design).
   Alert on Redis being unreachable / limiter errors. → Day 4 (step 4.1).
 - [ ] **No alert when messages land on a DLT** (source: step 2.4). Add a metric (DLT end offsets or a counter in

@@ -18,7 +18,7 @@ touch git, and a repeatable way to deploy until CI/CD exists.
 |---|---|---|
 | Build stage `eclipse-temurin:21-jdk` + `./mvnw` | Same Maven version as everywhere (wrapper, SHA-256 pinned) | `maven:3.9-…` image: one more version to keep in sync |
 | BuildKit cache mount for `~/.m2` | The 2nd..5th build on the VM reuses downloaded dependencies | No cache: every build downloads everything again |
-| Runtime `eclipse-temurin:21-jre-alpine` (multi-arch, arm64 checked) | Small JRE, has busybox `wget` for the healthcheck. Measured: gateway image 391 MB | Distroless (no shell or wget, healthchecks need another way); JDK image (bigger) |
+| Runtime `eclipse-temurin:21-jre-alpine` (multi-arch, arm64 checked) | Small JRE, has busybox `wget` for the healthcheck. Measured: gateway image 391 MB. **The JRE has 49 modules, not the whole JDK:** `jdk.random` is missing, which crashed payment-service on the first VM deploy (`RandomGenerator.getDefault()`; fixed with `java.util.Random`). Tests run on a full JDK and can't catch this, hence the CI smoke start (todo) | Distroless (no shell or wget, healthchecks need another way); JDK image (bigger, has every module) |
 | Non-root user (uid 10001) | A bug in the app can't modify the image or read root-only files | root (the default) |
 | `-XX:MaxRAMPercentage=70 -XX:+ExitOnOutOfMemoryError` | Heap follows the container limit (checked: 512 MiB limit → 360 MiB max heap); a JVM out of memory is restarted clean | Fixed `-Xmx` per service: must be kept in sync with `mem_limit` by hand |
 | `.dockerignore` excludes `.env`, `keys/`, `*.pem`, `.git`, `target/` | Secrets can never end up in an image layer; a smaller build context | None: everything in the repo folder is sent to the build |
