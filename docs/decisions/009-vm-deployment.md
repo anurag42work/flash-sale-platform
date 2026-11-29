@@ -46,8 +46,10 @@ touch git, and a repeatable way to deploy until CI/CD exists.
 
 ## 6. Memory limits (starting points; measure with `docker stats`)
 postgres 1 GB, kafka 1 GB (heap 512 MB), redis 128 MB, auth 512 MB, catalog 640 MB, order 640 MB, payment 512 MB,
-gateway 512 MB: about 5 GB, leaving room for Day 4 observability and builds. The measured usage after the first
-VM deploy goes into `docs/progress.md`.
+gateway 512 MB: about 5 GB, leaving room for Day 4 observability and builds. Measured on the VM after the first
+successful deploy (2026-11-29, idle, right after the e2e flow): kafka 465 MiB / 1 GiB, order 246 / 640, catalog 233 / 640,
+payment 234 / 512, auth 227 / 512, gateway 180 / 512, postgres 111 / 1024, redis 4 / 128: about 1.66 GiB in total. Load
+tests (Day 4) will show the real peaks.
 
 ## 7. Start order: `depends_on` with `service_healthy` + readiness healthchecks (chosen)
 - Services start once Postgres/Kafka report healthy, and the gateway once Redis and auth do. Healthchecks use

@@ -21,20 +21,13 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
   never be published (e.g. payload over `max.request.size`) blocks all later events. Add max attempts + a
   "parked" state, an alert on `attempts`, or skip rows of other aggregates. Not covered by 2.4 (consumers) or 2.6
   (the job settles the stuck orders, but the relay stays blocked). → Day 4 (alert) / continuation plan.
-- [ ] **On the VM, only the gateway may be reachable.** catalog and order trust `X-User-Id` / `X-User-Roles`,
-  and `/internal/**` (catalog inventory, payment expire) has no auth. In compose: publish only the gateway port (and Grafana later),
-  keep services on the internal network. Locally this is done (run-local.sh binds 127.0.0.1).
-  → Done in `deploy/compose.yml` (2.8: only `127.0.0.1:8080` published). Remove once checked on the VM (`ss -tlnp`).
-  Optional later: a shared secret or mTLS between services (defence in depth).
 - [ ] **Credential stuffing over many IPs** (source: step 2.7). The login limit is per IP (5/min), so a botnet stays under
   it. Add a per-account limit (key = email from the body) and/or lockout with growing delays in auth-service. → Continuation plan.
 
 ## Medium
 
 - [ ] **Gateway returns 500 when a downstream service is down** (connection refused); no timeout or circuit breaker.
-  → Not covered by 2.5 (that was the payment provider). Planned: Spring Cloud CircuitBreaker + timeouts on gateway routes, before 2.8.
-- [ ] **VM must not run with the `dev` profile** (it seeds 10k products). run-local.sh defaults to `dev`.
-  → Done in `deploy/compose.yml` (2.8: no `SPRING_PROFILES_ACTIVE`, so the default profile). Remove once checked on the VM.
+  → Not covered by 2.5 (that was the payment provider). Planned: Spring Cloud CircuitBreaker + timeouts on gateway routes (2.9 review decides: 2.9 or Day 3).
 - [ ] **Start every built image once in CI** (source: step 2.8). Tests run on a full JDK; the runtime image is a JRE with fewer
   modules (`jdk.random` missing crashed payment-service on the VM). A CI job that starts each image and waits for
   readiness (with Testcontainers or a small compose) catches this before deploy. → Day 3 (step 3.2).
