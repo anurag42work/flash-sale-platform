@@ -24,7 +24,8 @@ jobs:
           cache: maven
       # All modules, unit tests (surefire) + Testcontainers ITs (failsafe). Docker is preinstalled on the runner.
       - name: Build and test
-        run: ./mvnw -B -ntp verify
+        # -fae (fail at end): a failing module doesn't skip the others, so one run shows every failure.
+        run: ./mvnw -B -ntp -fae verify
       - name: Keep the test reports when something failed
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

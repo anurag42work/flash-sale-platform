@@ -119,19 +119,18 @@ class GatewayRateLimitIT {
     void orderLimitIsPerUser() {
         String alice = token(UUID.randomUUID());
         String bob = token(UUID.randomUUID());
-        List<EntityExchangeResult<String>> aliceResults = new ArrayList<>();
-        for (int i = 0; i < 6; i++) {
-            aliceResults.add(order(alice));
-        }
+        List<EntityExchangeResult<String>> aliceResults = ordersUntilRejected(alice);
         int bobStatus = order(bob).getStatus().value();
         List<Integer> aliceStatuses = aliceResults.stream().map(r -> r.getStatus().value()).toList();
-        System.out.printf("%n=== RATE LIMIT (orders): alice 6 fast POSTs -> %s, bob -> %d ===%n%n", aliceStatuses, bobStatus);
+        System.out.printf("%n=== RATE LIMIT (orders): alice POSTs until the first 429 -> %s, bob -> %d ===%n%n",
+                aliceStatuses, bobStatus);
 
         assertThat(aliceStatuses.subList(0, 5)).as("burst capacity 5").containsOnly(200);
-        assertThat(aliceStatuses.get(5)).isEqualTo(429);
+        EntityExchangeResult<String> rejected = aliceResults.get(aliceResults.size() - 1);
+        assertThat(rejected.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
         // Read Retry-After from the rejected response itself. A later extra request may already be allowed:
         // the bucket refills 2 tokens per second (that's how the first version of this test was flaky).
-        assertThat(aliceResults.get(5).getResponseHeaders().getFirst(HttpHeaders.RETRY_AFTER))
+        assertThat(rejected.getResponseHeaders().getFirst(HttpHeaders.RETRY_AFTER))
                 .as("1 token per order / 2 tokens per second, rounded up").isEqualTo("1");
         assertThat(bobStatus).as("bob has his own bucket").isEqualTo(200);
     }
@@ -139,15 +138,30 @@ class GatewayRateLimitIT {
     @Test
     void bucketRefillsOverTime() throws Exception {
         String alice = token(UUID.randomUUID());
-        HttpStatus last = null;
-        for (int i = 0; i < 6; i++) {
-            last = HttpStatus.valueOf(order(alice).getStatus().value());
-        }
-        assertThat(last).as("the 6th request of the burst").isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        List<EntityExchangeResult<String>> burst = ordersUntilRejected(alice);
+        assertThat(burst.get(burst.size() - 1).getStatus()).as("the bucket ran empty")
+                .isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
 
         Thread.sleep(1100); // 2 tokens per second
 
         assertThat(order(alice).getStatus()).isEqualTo(HttpStatus.OK);
+    }
+
+    /**
+     * POSTs orders until the first 429 (at most 20). Not a fixed count: the bucket refills 2 tokens per second, so on a
+     * slow machine (CI runner, ~50-80 ms per request) a 6th request can already find a fresh token. The first 5 always
+     * pass (burst capacity), and some later one must be rejected because requests come faster than 2 per second.
+     */
+    private List<EntityExchangeResult<String>> ordersUntilRejected(String token) {
+        List<EntityExchangeResult<String>> results = new ArrayList<>();
+        for (int i = 0; i < 20; i++) {
+            EntityExchangeResult<String> result = order(token);
+            results.add(result);
+            if (result.getStatus().value() == 429) {
+                break;
+            }
+        }
+        return results;
     }
 
     @Test
