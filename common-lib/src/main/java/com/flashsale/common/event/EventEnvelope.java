@@ -17,15 +17,23 @@ public record EventEnvelope<T>(UUID eventId, String type, int version, Instant o
     /**
      * Checks the envelope fields every consumer relies on.
      *
+     * @param expectedType     the type this topic carries
+     * @param supportedVersion the newest version of {@code data} this consumer understands. A newer one (a producer
+     *                         deployed with a breaking change before its consumers) is rejected instead of being read
+     *                         with the old schema, which could silently drop or misread fields (Day 2 review).
      * @return this, for chaining
-     * @throws InvalidEventException if a field is missing or the type is not the one this topic carries
+     * @throws InvalidEventException if a field is missing, or the type or version is not one this consumer handles
      */
-    public EventEnvelope<T> requireValid(String expectedType) {
+    public EventEnvelope<T> requireValid(String expectedType, int supportedVersion) {
         if (eventId == null) {
             throw new InvalidEventException("eventId is missing");
         }
         if (!expectedType.equals(type)) {
             throw new InvalidEventException("type must be " + expectedType + ", was " + type);
+        }
+        if (version < 1 || version > supportedVersion) {
+            throw new InvalidEventException("unsupported " + type + " version " + version + " (this consumer reads 1.."
+                    + supportedVersion + ")");
         }
         if (data == null) {
             throw new InvalidEventException("data is missing in event " + eventId);

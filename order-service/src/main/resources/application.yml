@@ -10,6 +10,14 @@ spring:
     password: ${DB_PASSWORD}
     hikari:
       maximum-pool-size: ${DB_POOL_SIZE:10}
+  task:
+    scheduling:
+      pool:
+        # One thread per @Scheduled job (outbox relay, reconciliation, idempotency cleanup). Spring Boot's default
+        # is 1 thread: a slow reconciliation run (payment-service slow) then stopped the outbox relay, and a new
+        # order's event waited 10 s (Day 2 review, SchedulerIsolationIT). A job never overlaps itself: fixedDelay
+        # schedules the next run only after the previous one finished.
+        size: 3
   jpa:
     # Keep DB connections out of the view layer; transactions end in the service layer.
     open-in-view: false

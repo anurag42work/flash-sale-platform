@@ -100,17 +100,19 @@ class GatewayRateLimitIT {
     void orderLimitIsPerUser() {
         String alice = token(UUID.randomUUID());
         String bob = token(UUID.randomUUID());
-        List<Integer> aliceStatuses = new ArrayList<>();
+        List<EntityExchangeResult<String>> aliceResults = new ArrayList<>();
         for (int i = 0; i < 6; i++) {
-            aliceStatuses.add(order(alice).getStatus().value());
+            aliceResults.add(order(alice));
         }
-        EntityExchangeResult<String> aliceAgain = order(alice);
         int bobStatus = order(bob).getStatus().value();
+        List<Integer> aliceStatuses = aliceResults.stream().map(r -> r.getStatus().value()).toList();
         System.out.printf("%n=== RATE LIMIT (orders): alice 6 fast POSTs -> %s, bob -> %d ===%n%n", aliceStatuses, bobStatus);
 
         assertThat(aliceStatuses.subList(0, 5)).as("burst capacity 5").containsOnly(200);
         assertThat(aliceStatuses.get(5)).isEqualTo(429);
-        assertThat(aliceAgain.getResponseHeaders().getFirst(HttpHeaders.RETRY_AFTER))
+        // Read Retry-After from the rejected response itself. A later extra request may already be allowed:
+        // the bucket refills 2 tokens per second (that's how the first version of this test was flaky).
+        assertThat(aliceResults.get(5).getResponseHeaders().getFirst(HttpHeaders.RETRY_AFTER))
                 .as("1 token per order / 2 tokens per second, rounded up").isEqualTo("1");
         assertThat(bobStatus).as("bob has his own bucket").isEqualTo(200);
     }
@@ -118,10 +120,11 @@ class GatewayRateLimitIT {
     @Test
     void bucketRefillsOverTime() throws Exception {
         String alice = token(UUID.randomUUID());
+        HttpStatus last = null;
         for (int i = 0; i < 6; i++) {
-            order(alice);
+            last = HttpStatus.valueOf(order(alice).getStatus().value());
         }
-        assertThat(order(alice).getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertThat(last).as("the 6th request of the burst").isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
 
         Thread.sleep(1100); // 2 tokens per second
 
