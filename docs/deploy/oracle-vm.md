@@ -114,7 +114,7 @@ sudo bash ~/bootstrap.sh nginx <DOMAIN>
 ```
 | What | Why |
 |---|---|
-| `apt-get install nginx` | Will be the public entry point: HTTPS ends here, and it forwards to the gateway (Day 3) |
+| `apt-get install nginx` | The public entry point: HTTPS ends here, and it forwards `/api/` to the gateway (`proxy` part, section 11) |
 | `/var/www/flashsale/index.html` | A placeholder, so you can see that ports, DNS and later HTTPS work |
 | `/etc/nginx/sites-available/flashsale` with `server_name <DOMAIN>`, `server_tokens off`; link in `sites-enabled`; default site removed | One site for your domain. `server_tokens off` hides the Nginx version. certbot needs a `server_name` to attach the certificate to |
 | `nginx -t` then `systemctl reload nginx` | Test first, then apply without dropping connections |
@@ -257,6 +257,38 @@ initialises again with the passwords from `.env`, which still match.
 | A container stays `(health: starting)` and `dc ps` shows "Up 5 seconds" long after the deploy | It's in a **restart loop** (it crashes, Docker restarts it). `docker inspect <container> --format '{{.RestartCount}} {{.State.ExitCode}} {{.State.OOMKilled}}'`, then `dc logs --tail=80 <service>` for the first `Caused by`. `manual-deploy.sh` prints both when it times out |
 | `No implementation of the random number generator algorithm ...` (or another class missing at startup only on the VM) | The runtime image is a JRE with fewer JDK modules than the JDK the tests use (here `jdk.random`). Use an API from `java.base`, or add the module to the runtime |
 
+## 11. `proxy <DOMAIN>`: HTTPS to the gateway (step 3.1)
+Needs the `https` part (certificate) and the repo clone (`app` part). Run it from the clone, so it uses the repo's
+`deploy/nginx/flashsale.conf`:
+```bash
+cd /opt/flashsale/src && git pull --ff-only
+sudo bash scripts/vm/bootstrap.sh proxy <DOMAIN>
+```
+| What | Why |
+|---|---|
+| Copies the certbot-managed site to `/etc/nginx/sites-available/flashsale.before-proxy` (once) | To undo: copy it back and `sudo systemctl reload nginx` |
+| Writes the site from `deploy/nginx/flashsale.conf` with your domain | The config is in git (reviewed, versioned). It is no longer whatever certbot edited in place. It uses certbot's certificate files |
+| `/api/` and `= /actuator/health` → `127.0.0.1:8080`; everything else → placeholder page | Only the API and the health check leave the VM. `/actuator/env` etc. get 404 from Nginx |
+| `X-Forwarded-For $remote_addr` (overwrite), `Forwarded ""` (cleared) | The gateway rate-limits per client IP from this header (`forward-headers-strategy: native`). Overwriting it means a client can't pick its own IP (decision 011, section 7) |
+| `client_max_body_size 1m`, `proxy_read_timeout 20s` | Big bodies stop at Nginx (413). The gateway's own 15 s timeout (504 ProblemDetail) fires first |
+| `nginx -t` (the old site comes back if it fails), reload, `certbot renew --dry-run` | Never leaves a broken config live; proves renewals still work with the new site |
+
+Check (with the stack running):
+```bash
+curl -s https://<DOMAIN>/actuator/health                     # {"status":"UP"}
+curl -s "https://<DOMAIN>/api/products?size=2"               # JSON page of products
+curl -s -o /dev/null -w "%{http_code}\n" https://<DOMAIN>/actuator/env   # 404
+sudo bash scripts/vm/bootstrap.sh check <DOMAIN>             # now includes 2 proxy checks
+```
+The same works from your laptop's PowerShell with `curl.exe`. The SSH tunnel (section 10) is no longer needed
+for the API.
+
+| Symptom | Likely cause → fix |
+|---|---|
+| `502 Bad Gateway` | The gateway isn't running or not healthy yet: `dc ps`, `dc logs gateway-service` |
+| `504 Gateway Time-out` (HTML, from Nginx) | Gateway took over 20 s; normally the gateway answers 504 itself at 15 s. Look at the slow downstream |
+| Every user gets 429 on login at once | Nginx is appending instead of overwriting `X-Forwarded-For`, or the gateway lost `forward-headers-strategy: native`: all clients share one bucket |
+| `no certificate for <DOMAIN>` | Run the `https` part first; the domain must be exactly the one certbot used |
+
 ## What comes next
-- **Day 3:** Nginx proxies `https://<DOMAIN>` to the gateway. GitHub Actions builds the arm64 images and deploys
-  them, so the VM no longer compiles.
+- **Day 3 (3.2):** GitHub Actions builds the multi-arch images and deploys them, so the VM no longer compiles.
