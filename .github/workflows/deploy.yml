@@ -8,7 +8,7 @@ name: Deploy
 on:
   push:
     branches: [main]
-  # Redeploy the current main by hand (Actions -> Deploy -> Run workflow), e.g. after making the packages public.
+  # Redeploy the current main by hand (Actions -> Deploy -> Run workflow), e.g. after a failed deploy was fixed on the VM.
   workflow_dispatch:
 
 permissions:

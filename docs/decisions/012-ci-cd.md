@@ -50,8 +50,9 @@ push to main ──> deploy.yml: ci (calls ci.yml) ──> publish (5 images, am
   `keys/` and `*.pem` out; passwords and JWT keys only exist on the VM). The VM pulls without logging in.
 - **Alternative:** private packages + a `read:packages` personal access token stored on the VM. Nobody else can
   pull, but it's one more long-lived secret to keep and rotate, and it is pointless while the source is public.
-- Note: GitHub creates new packages as private. After the first `publish`, set each of the 5 to public once
-  (runbook section 12), then re-run the failed `deploy` job.
+- Measured on the first deploy (2026-11-29): the packages were public from the start. Packages that Actions pushes with
+  `GITHUB_TOKEN` and links to the repo (the label above) inherit the repo's visibility, so there was no manual step.
+  (The plan expected private packages and a failed first deploy; that was wrong.)
 
 ## 4. The tag is the git sha (chosen) vs only `latest` or version numbers
 - `IMAGE_TAG=<40-char sha>` in `/opt/flashsale/.env` says exactly which commit runs. Rollback = deploy an older
@@ -117,3 +118,29 @@ push to main ──> deploy.yml: ci (calls ci.yml) ──> publish (5 images, am
   `IMAGE_PREFIX=flashsale IMAGE_TAG=local`, so it never mixes local builds with registry tags.
 - First-time secrets (`.env` passwords, JWT keys) are still created by `manual-deploy.sh`; `deploy.sh` refuses to
   run when `.env` is incomplete. Rotating them is still an open topic (decision 009).
+
+## 10. Measured (2026-11-29, GitHub-hosted `ubuntu-24.04` runners, Oracle A1 VM 2 OCPU / 12 GB)
+First PR runs (PR #21):
+- run 1: `test` failed after 1 m 2 s. `GatewayRateLimitIT` assumed 6 requests within 0.5 s; the runner needs ~50–80 ms per
+  request (laptop ~15 ms), so a token refilled. Fixed by asserting invariants (requests until the first 429), and CI now
+  uses `-fae`.
+- run 2: `test` 5 m 13 s (all 6 modules), `stack` 2 m 6 s:
+  - builds: auth 28 s (Maven deps), the others 6–7 s
+  - 8/8 healthy 39 s after `up`, ~1.7 GiB in total
+  - e2e: CONFIRMED in ~1 s, and every Kafka consumer group was assigned on a fresh volume
+
+First deploy (merge commit `3dea78d`, run Deploy #1):
+| Stage | Duration |
+|---|---|
+| ci / test | 6 m 0 s |
+| ci / stack (parallel) | 2 m 10 s |
+| publish ×5 (parallel, amd64 + arm64 each) | 1 m 24 s – 1 m 49 s |
+| deploy (ssh + `deploy.sh` + smoke test) | 1 m 46 s |
+| **merge → live** | **~10 m 45 s** |
+
+- `deploy.sh` recreated only the 5 services; Postgres, Redis and Kafka kept running.
+- The smoke test got health UP on the first attempt. `GET /api/products` was 200 in 1.6 s, but that was the first
+  request after a restart (cold JVMs), so it is not a latency figure.
+- The VM's `.env` after the deploy: `IMAGE_PREFIX=ghcr.io/anurag42work/flashsale`, `IMAGE_TAG=3dea78d…`.
+- The biggest share of the time is `ci / test`, i.e. the order and payment ITs (~1.5 min each). They're the first
+  place to look if the pipeline needs to get faster.
