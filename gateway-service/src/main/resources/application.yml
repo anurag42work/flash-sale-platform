@@ -1,5 +1,10 @@
 server:
   port: ${PORT:8080}
+  # Step 3.1: on the VM Nginx is in front, so the TCP peer is the same for every client. "native" makes Reactor Netty
+  # take the client address from Forwarded / X-Forwarded-For (and scheme/host from X-Forwarded-Proto/Host).
+  # Safe ONLY because nobody but Nginx can reach this port (compose binds it to 127.0.0.1) and Nginx OVERWRITES
+  # X-Forwarded-For and clears Forwarded (deploy/nginx/flashsale.conf). Used by RateLimitKeyResolver.
+  forward-headers-strategy: native
 
 spring:
   application:
