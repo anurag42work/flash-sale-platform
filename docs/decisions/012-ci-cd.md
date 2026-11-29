@@ -144,3 +144,11 @@ First deploy (merge commit `3dea78d`, run Deploy #1):
 - The VM's `.env` after the deploy: `IMAGE_PREFIX=ghcr.io/anurag42work/flashsale`, `IMAGE_TAG=3dea78d…`.
 - The biggest share of the time is `ci / test`, i.e. the order and payment ITs (~1.5 min each). They're the first
   place to look if the pipeline needs to get faster.
+
+First rollback (2026-11-29, by hand on the VM, after Deploy #2 of `0abc11b`):
+- `rollback.sh` without an argument read `PREVIOUS_IMAGE_TAG=3dea78d` and redeployed it. The tags swapped
+  (`IMAGE_TAG=3dea78d`, `PREVIOUS_IMAGE_TAG=0abc11b`).
+- The images were still on the VM: `compose pull` only checked the registry, ~2 s per image.
+- Only the 5 services were recreated; infra kept running. 8/8 healthy, the gateway last (~59 s, it waits for auth).
+  The total time was not measured exactly (about 1–2 minutes from the log).
+- Actions → Deploy → Run workflow then brought the VM back to `0abc11b` (`IMAGE_TAG=0abc11b`, `PREVIOUS_IMAGE_TAG=3dea78d`).
