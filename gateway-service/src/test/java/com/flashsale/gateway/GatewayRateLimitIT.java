@@ -86,6 +86,25 @@ class GatewayRateLimitIT {
         assertThat(DOWNSTREAM.requests()).as("the 6th never reached auth-service").isEqualTo(5);
     }
 
+    /**
+     * Step 3.1: behind Nginx every request arrives from the same TCP peer (the Docker bridge address). Nginx puts the
+     * real client in X-Forwarded-For (overwriting whatever the client sent), so the gateway must key on that header,
+     * or one user's failed logins would lock out everybody.
+     */
+    @Test
+    void loginLimitIsPerForwardedClientAddressBehindTheProxy() {
+        List<Integer> first = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            first.add(loginFrom("203.0.113.1").getStatus().value());
+        }
+        int second = loginFrom("203.0.113.2").getStatus().value();
+        System.out.printf("%n=== RATE LIMIT (login via proxy): client .1 x6 -> %s, client .2 -> %d ===%n%n", first, second);
+
+        assertThat(first.subList(0, 5)).containsOnly(200);
+        assertThat(first.get(5)).as("client .1 used up its own bucket").isEqualTo(429);
+        assertThat(second).as("client .2 has its own bucket, although the TCP peer is the same").isEqualTo(200);
+    }
+
     @Test
     void loginLimitDoesNotUseUpTheOtherAuthEndpoints() {
         for (int i = 0; i < 6; i++) {
@@ -140,6 +159,13 @@ class GatewayRateLimitIT {
 
     private EntityExchangeResult<String> login() {
         return client.post().uri("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
+                .bodyValue("{\"email\":\"a@example.com\",\"password\":\"wrong-password\"}")
+                .exchange().expectBody(String.class).returnResult();
+    }
+
+    private EntityExchangeResult<String> loginFrom(String forwardedFor) {
+        return client.post().uri("/api/auth/login").contentType(MediaType.APPLICATION_JSON)
+                .header("X-Forwarded-For", forwardedFor)
                 .bodyValue("{\"email\":\"a@example.com\",\"password\":\"wrong-password\"}")
                 .exchange().expectBody(String.class).returnResult();
     }

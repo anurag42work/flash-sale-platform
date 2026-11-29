@@ -10,6 +10,7 @@
 #   sudo bash bootstrap.sh https <domain> [email] Let's Encrypt certificate + HTTP->HTTPS redirect + auto renewal
 #                                                 (email optional: account contact only, no expiry mails since 2025)
 #   sudo bash bootstrap.sh app                    /opt/flashsale, clone of the repo, empty .env (chmod 600)
+#   sudo bash bootstrap.sh proxy <domain>         Nginx site from deploy/nginx/flashsale.conf: /api/ -> gateway (Day 3, step 3.1)
 #   sudo bash bootstrap.sh check [domain]         OK / FAIL for every part
 #
 # Every part can be run again safely (it checks before it changes something).
@@ -183,16 +184,16 @@ part_nginx() {
   log "Installing Nginx"
   DEBIAN_FRONTEND=noninteractive apt-get install -y nginx
 
-  log "Placeholder page (the proxy to the gateway replaces it on Day 3)"
+  log "Placeholder page (served for everything except /api/ once the proxy part has run)"
   mkdir -p /var/www/flashsale
   cat > /var/www/flashsale/index.html <<'EOF'
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Flash-sale platform</title></head>
-<body><h1>Flash-sale platform</h1><p>The VM is ready. The API comes on Day 3.</p></body></html>
+<body><h1>Flash-sale platform</h1><p>The API is at <code>/api/</code> (e.g. <code>/api/products</code>).</p></body></html>
 EOF
 
-  if grep -q 'managed by Certbot' /etc/nginx/sites-available/flashsale 2>/dev/null; then
-    log "The site already has its HTTPS settings from certbot: not overwriting it"
+  if grep -qE 'managed by Certbot|flashsale_gateway' /etc/nginx/sites-available/flashsale 2>/dev/null; then
+    log "The site already has its HTTPS settings (certbot or the proxy part): not overwriting it"
     nginx -t && systemctl reload nginx
     return
   fi
@@ -243,6 +244,38 @@ part_https() {
   systemctl list-timers --no-pager | grep -i certbot || echo "  (no certbot timer found: see the runbook)"
 
   log "https: done. Open https://$domain: padlock, placeholder page. http:// redirects to https://."
+}
+
+# ---------------------------------------------------------------------------------------------------------------
+part_proxy() {
+  local domain=${1:-}
+  [ -n "$domain" ] || die "usage: sudo bash $0 proxy <your-name>.duckdns.org"
+  valid_domain "$domain" || die "'$domain' doesn't look like a domain name"
+  [ -f "/etc/letsencrypt/live/$domain/fullchain.pem" ] || die "no certificate for $domain: run the https part first"
+  local conf
+  conf="$(cd "$(dirname "$0")/../.." && pwd)/deploy/nginx/flashsale.conf"
+  [ -f "$conf" ] || die "$conf not found (run this script from the repo clone, e.g. $APP_DIR/src)"
+
+  local site=/etc/nginx/sites-available/flashsale
+  if [ -f "$site" ] && ! grep -q flashsale_gateway "$site"; then
+    log "Keeping the certbot-managed site as $site.before-proxy (to undo: copy it back, reload Nginx)"
+    cp "$site" "$site.before-proxy"
+  fi
+
+  log "Nginx site for $domain from deploy/nginx/flashsale.conf: /api/ and /actuator/health -> 127.0.0.1:8080"
+  sed "s/__DOMAIN__/$domain/g" "$conf" > "$site.new"
+  mv "$site.new" "$site"
+  ln -sf "$site" /etc/nginx/sites-enabled/flashsale
+  if ! nginx -t; then
+    [ -f "$site.before-proxy" ] && cp "$site.before-proxy" "$site"
+    die "the new Nginx config is invalid: the previous one is back in place"
+  fi
+  systemctl reload nginx
+
+  log "Renewal still works with the new site?"
+  certbot renew --dry-run
+
+  log "proxy: done. With the stack running: curl https://$domain/actuator/health -> {\"status\":\"UP\"}"
 }
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -302,6 +335,12 @@ part_check() {
     check "https://$domain answers with a valid certificate" curl -fsS -o /dev/null "https://$domain/"
     check "http:// redirects to https://"   sh -c 'curl -s -o /dev/null -w "%{http_code}" "http://'"$domain"'/" | grep -qx 301'
     check "certificate renewal scheduled"   sh -c 'systemctl list-timers --no-pager | grep -qi certbot'
+    if grep -q flashsale_gateway /etc/nginx/sites-available/flashsale 2>/dev/null; then
+      check "proxy: https://$domain/actuator/health is UP" sh -c 'curl -fsS "https://'"$domain"'/actuator/health" | grep -q "\"UP\""'
+      check "proxy: /actuator/env is NOT proxied (404)" sh -c 'curl -s -o /dev/null -w "%{http_code}" "https://'"$domain"'/actuator/env" | grep -qx 404'
+    else
+      echo "  SKIP  proxy checks (run: sudo bash $0 proxy <domain>)"
+    fi
   else
     echo "  SKIP  https checks (run: sudo bash $0 check <domain>)"
   fi
@@ -315,7 +354,7 @@ part_check() {
 
 # ---------------------------------------------------------------------------------------------------------------
 part=${1:-}
-[ -n "$part" ] || { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+[ -n "$part" ] || { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 require_root "$@"
 shift
 case "$part" in
@@ -325,7 +364,8 @@ case "$part" in
   firewall) part_firewall ;;
   nginx)    part_nginx "$@" ;;
   https)    part_https "$@" ;;
+  proxy)    part_proxy "$@" ;;
   app)      part_app ;;
   check)    part_check "$@" ;;
-  *)        die "unknown part '$part' (system | ssh | docker | firewall | nginx | https | app | check)" ;;
+  *)        die "unknown part '$part' (system | ssh | docker | firewall | nginx | https | proxy | app | check)" ;;
 esac

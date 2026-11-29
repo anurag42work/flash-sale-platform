@@ -110,11 +110,16 @@ Deploying (on the VM, as `ubuntu`):
 bash /opt/flashsale/src/scripts/vm/manual-deploy.sh   # pull, build the 5 images one by one, start, wait until healthy
 bash /opt/flashsale/src/scripts/vm/e2e-flow.sh        # register, login, order, wait for the payment decision
 ```
-`deploy/compose.yml` runs Postgres, Redis, Kafka and the 5 services with a memory limit each. Only the gateway is
-published, on the VM's `127.0.0.1:8080` (reach it with `ssh -L 8080:localhost:8080 ...`). Images come from one
-`deploy/Dockerfile` (temurin 21, non-root, heap = 70 % of the container limit). Secrets are generated on the VM
-into `/opt/flashsale/.env` and `/opt/flashsale/keys` and are never in git. See
-[decision 009](docs/decisions/009-vm-deployment.md).
+`deploy/compose.yml` runs Postgres, Redis, Kafka and the 5 services with a memory and CPU limit each. Only the
+gateway is published, on the VM's `127.0.0.1:8080`, and Nginx proxies `https://<domain>/api/` to it
+(`deploy/nginx/flashsale.conf`, `sudo bash scripts/vm/bootstrap.sh proxy <domain>`). Images come from one
+`deploy/Dockerfile`:
+- multi-arch, built with `docker buildx build --platform linux/amd64,linux/arm64 ...`
+- layered jar, non-root, a `HEALTHCHECK` on readiness, heap = 70 % of the container limit
+
+Secrets are generated on the VM into `/opt/flashsale/.env` and `/opt/flashsale/keys` and are never in git. See
+[decision 009](docs/decisions/009-vm-deployment.md) and [decision 011](docs/decisions/011-docker-images.md)
+(memory budget table).
 
 ## Run locally
 

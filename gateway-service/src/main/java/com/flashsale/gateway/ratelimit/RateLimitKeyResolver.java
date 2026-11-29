@@ -16,9 +16,11 @@ import reactor.core.publisher.Mono;
  * <ul>
  *   <li>The route id is part of the key, so the strict login bucket and the general bucket of the same client are
  *       separate (and their different limits never mix).</li>
- *   <li>The IP is the TCP peer address. X-Forwarded-For is NOT used: any client can set it and get a fresh bucket
- *       per request. On the VM the gateway is the edge, so the peer is the real client. Behind a proxy you'd trust
- *       that header only from the proxy's address.</li>
+ *   <li>The IP is {@code getRemoteAddress()}. Since step 3.1 the gateway runs behind Nginx with
+ *       {@code server.forward-headers-strategy: native}, so this is the client address Nginx wrote into
+ *       X-Forwarded-For, not the TCP peer (that is the same for everybody behind a proxy). Trusting the header is
+ *       safe only because the gateway port is reachable from Nginx alone and Nginx overwrites the header: a client
+ *       that could set it freely would get a fresh bucket per request.</li>
  * </ul>
  */
 @Component("rateLimitKeyResolver")

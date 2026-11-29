@@ -1,0 +1,119 @@
+# Decision 011: Production images, resource limits and the Nginx proxy
+
+**Status:** accepted (step 3.1) · **Scope:** `deploy/Dockerfile`, `deploy/compose.yml`, `deploy/nginx/`,
+`scripts/vm/bootstrap.sh proxy`, gateway `server.forward-headers-strategy`
+
+Builds on [decision 009](009-vm-deployment.md) (one shared Dockerfile, temurin JDK → JRE, non-root, heap 70 %).
+This step gets the images ready for CI (step 3.2 builds them on GitHub and pushes them to a registry) and puts
+HTTPS in front of the gateway.
+
+## 1. Layered jar (chosen) vs fat jar
+The build stage now runs `java -Djarmode=tools -jar app.jar extract --layers --launcher` and the runtime stage
+copies the 4 layers, least-changing first. Measured on the catalog image (laptop, 2026-11-29):
+
+| Layer | Size | Changes when |
+|---|---|---|
+| `dependencies` | 78.2 MB | a library version changes |
+| `spring-boot-loader` | 696 kB | Spring Boot is upgraded |
+| `snapshot-dependencies` | 4.1 kB | common-lib changes |
+| `application` | 283 kB | every commit |
+
+A normal code change re-pushes and re-pulls about **0.3 MB instead of ~79 MB** per service, because the registry
+and the VM already have the other layers.
+- **Alternative:** keep the fat jar (one `COPY`, one `java -jar`). It's simpler, but every deploy ships all
+  dependencies again (5 services × ~79 MB through the VM's network).
+
+## 2. Multi-arch without emulation: `FROM --platform=$BUILDPLATFORM` + no `RUN` in the runtime stage (chosen)
+- A jar is the same bytecode on every CPU, so Maven runs once, natively, on the builder's CPU. The per-platform
+  runtime stage only `COPY`s onto the arm64 or amd64 JRE base image.
+- To make that possible the runtime stage has no `RUN` step: the user is `USER 10001:10001` (a number, no
+  `adduser`). A `RUN` there would execute under QEMU for the other CPU type.
+- Verified on the laptop (amd64): `docker buildx build --platform linux/amd64,linux/arm64` ran Maven only in
+  `[linux/amd64 build]`; the arm64 stage was 4 `COPY`s. The arm64 image runs `java -version` (aarch64, Temurin
+  21.0.13.1). The build took 117 s, of which 107 s was the first download of the arm64 JRE base image.
+- **Alternative:** build everything per platform under QEMU (`docker/setup-qemu-action`). It works for any
+  Dockerfile, but runs Maven emulated, typically several times slower.
+
+## 3. `HEALTHCHECK` in the image (chosen) vs only in compose
+- `ARG PORT` → `ENV PORT` (Spring reads it as `server.port`, so the app and the check always agree). The image
+  checks `/actuator/health/readiness` with busybox `wget`. `--start-interval=2s` checks fast during startup, so
+  `depends_on: service_healthy` lets the next container start as soon as this one is ready.
+- `docker run`, compose and the CI start test (3.2, todo "start every built image once") read the same status.
+  Compose keeps no per-service healthchecks any more.
+- **Alternative:** healthcheck only in compose (as in 2.8). It's one fewer place, but `docker run` and CI would each
+  need their own copy.
+
+## 4. Runtime base `21-jre-alpine` (kept) vs the plan's `21-jre` (Ubuntu)
+- The Ubuntu-based JRE image has no `wget` or `curl`. A `HEALTHCHECK` would then need an extra package (a `RUN` in
+  the runtime stage, see 2) or a Java health client. Alpine has busybox `wget`, is smaller, and already ran on the
+  VM (decision 009).
+- **Trade-off:** Alpine uses musl instead of glibc. Temurin builds and tests a musl JDK, and nothing in our code
+  depends on glibc. A native library that needs glibc would be a reason to switch.
+
+## 5. CPU caps
+`cpus` is a cap (CFS quota), not a reservation: an idle container leaves its share to the others, so the sum may
+be above the 2 cores.
+
+| Container | cpus | Why |
+|---|---|---|
+| Java services, Postgres | 1.5 | No single container can take both cores: at least half a core is always left for the OS, Nginx and SSH (so you can still log in during a load test). The JVM sees `ceil(1.5)` = 2 CPUs (checked: "Effective CPU Count: 2") |
+| Kafka | 1.0 | Single broker, little traffic. It is the biggest container and shouldn't starve the services |
+| Redis | 0.5 | Single-threaded, rate-limit buckets only |
+
+- **Alternative:** no caps. Any container could then use 100 % of both cores, e.g. 5 JVMs starting at once, or a
+  hot loop. It's simpler and slightly faster under light load, but one runaway container can make the VM
+  unreachable.
+
+## 6. Memory budget (2 OCPU / 12 GB VM)
+| Group | Container | mem_limit | Measured idle (VM, 2026-11-29, after e2e) |
+|---|---|---:|---:|
+| Infra | postgres | 1024 MiB | 111 MiB |
+| | redis | 128 MiB | 4 MiB |
+| | kafka | 1024 MiB | 465 MiB |
+| Services | auth-service | 512 MiB | 227 MiB |
+| | catalog-service | 640 MiB | 233 MiB |
+| | order-service | 640 MiB | 246 MiB |
+| | payment-service | 512 MiB | 234 MiB |
+| | gateway-service | 512 MiB | 180 MiB |
+| **Stack total** | | **4992 MiB (~4.9 GiB)** | **~1.66 GiB** |
+| Day 4 (planned, not yet measured) | Prometheus, Grafana, Loki, Zipkin | ~2 GiB reserved | – |
+| Host | OS, dockerd, containerd, Nginx, sshd, fail2ban | ~1 GiB reserved | – |
+| **Headroom** | page cache, bursts, a Day 4/5 container | **~4 GiB** | |
+
+- The limits are ceilings for load, not today's use. Idle use is about a third of them, measured with
+  `docker stats`. Step 3.1 VM run (~1 min after start, before e2e): ~1.53 GiB in total (kafka 304 MiB, services
+  187-255 MiB each, postgres 98 MiB, redis 4 MiB).
+- From step 3.2 the VM no longer compiles: CI builds the images. The Maven builds were the VM's biggest
+  short-lived memory user, and that is part of the headroom.
+- **Alternative:** limits equal to the measured idle use plus a margin (~2.5 GB in total). That would fit even more
+  on the VM, but the first load test (Day 4) would OOM-kill the services.
+
+## 7. Nginx in front of the gateway + the client IP
+- `deploy/nginx/flashsale.conf` (installed by `bootstrap.sh proxy <domain>`):
+  - HTTP → HTTPS redirect, certbot's TLS settings
+  - only `/api/` and exactly `/actuator/health` go to `127.0.0.1:8080`; the rest is the placeholder page, so no
+    other actuator endpoint is reachable
+  - `client_max_body_size 1m` (413 above)
+  - `proxy_read_timeout 20s` (above the gateway's 15 s, so the gateway's 504 ProblemDetail wins)
+- **Problem found in planning, proven with a failing test:** the gateway rate-limits by `getRemoteAddress()`. Behind
+  Nginx that is the same Docker bridge address for every client, so one user's 5 failed logins would block login
+  for everybody. `GatewayRateLimitIT.loginLimitIsPerForwardedClientAddressBehindTheProxy`: before the fix, client
+  .2 got **429** after client .1 used its 5 logins; after it, **200**.
+- **Fix:** `server.forward-headers-strategy: native` (Reactor Netty takes the client address from
+  `X-Forwarded-For`). Nginx **overwrites** `X-Forwarded-For` with `$remote_addr` and **clears** `Forwarded` (which
+  Reactor Netty reads first). Checked in an `nginx:1.24` container with a fake upstream: a client sending
+  `X-Forwarded-For: 6.6.6.6` and `Forwarded: for=6.6.6.6` arrived as `xff=[<peer address>] forwarded=[]`.
+- **Why trusting the header is safe here:** the gateway port is published on `127.0.0.1` only. The only other
+  callers are our own containers on the Docker network.
+- **Alternative:** `XForwardedRemoteAddressResolver.maxTrustedIndex(1)` in `RateLimitKeyResolver`. It's explicit
+  in code and doesn't depend on the bind address, but it's more code. If the gateway is ever reachable without
+  Nginx, switch to it (or to a trusted-proxy check).
+
+## 8. Kafka topic auto-creation off
+`KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"`: all 4 topics and their 4 `.DLT` topics are `NewTopic` beans (order,
+payment, and each consumer's DLT config). A typo in a topic name now fails loudly instead of creating a topic with
+broker defaults. A consumer that starts before the producer has created its topic logs
+`UNKNOWN_TOPIC_OR_PARTITION` (seen locally for `order.failed`, where auto-create is still on and the consumer's
+request created it). With auto-create off it has to wait until the producer creates the topic. On the VM the topics
+already exist in the `kafkadata` volume. **Not yet verified:** a fresh volume, i.e. that every consumer group gets
+its partitions once the producers have started. Check it with `kafka-consumer-groups.sh --describe --all-groups`.
