@@ -81,7 +81,8 @@ be above the 2 cores.
 | **Headroom** | page cache, bursts, a Day 4/5 container | **~4 GiB** | |
 
 - The limits are ceilings for load, not today's use. Idle use is about a third of them, measured with
-  `docker stats`. Step 3.1's VM run records them again.
+  `docker stats`. Step 3.1 VM run (~1 min after start, before e2e): ~1.53 GiB in total (kafka 304 MiB, services
+  187-255 MiB each, postgres 98 MiB, redis 4 MiB).
 - From step 3.2 the VM no longer compiles: CI builds the images. The Maven builds were the VM's biggest
   short-lived memory user, and that is part of the headroom.
 - **Alternative:** limits equal to the measured idle use plus a margin (~2.5 GB in total). That would fit even more
