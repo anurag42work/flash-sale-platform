@@ -38,7 +38,7 @@ class PaymentEventsListener {
     @KafkaListener(topics = PaymentCompleted.TOPIC)
     void onPaymentCompleted(ConsumerRecord<String, String> record, Acknowledgment ack) throws JsonProcessingException {
         EventEnvelope<PaymentCompleted> event = json.readValue(record.value(), COMPLETED)
-                .requireValid(PaymentCompleted.TYPE);
+                .requireValid(PaymentCompleted.TYPE, PaymentCompleted.VERSION);
         requireOrderId(event.data().orderId());
         saga.onPaymentCompleted(event);
         ack.acknowledge();
@@ -46,7 +46,8 @@ class PaymentEventsListener {
 
     @KafkaListener(topics = PaymentFailed.TOPIC)
     void onPaymentFailed(ConsumerRecord<String, String> record, Acknowledgment ack) throws JsonProcessingException {
-        EventEnvelope<PaymentFailed> event = json.readValue(record.value(), FAILED).requireValid(PaymentFailed.TYPE);
+        EventEnvelope<PaymentFailed> event = json.readValue(record.value(), FAILED)
+                .requireValid(PaymentFailed.TYPE, PaymentFailed.VERSION);
         requireOrderId(event.data().orderId());
         requireReasonCode(event.data().reason());
         saga.onPaymentFailed(event);

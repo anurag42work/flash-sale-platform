@@ -138,6 +138,22 @@ class PoisonMessageIT {
         verify(payments, never()).handle(any()); // rejected before any processing
     }
 
+    /** Day 2 review: a producer already on a newer schema; this consumer only reads version 1. */
+    @Test
+    void eventWithAnUnsupportedVersionGoesStraightToTheDlt() throws Exception {
+        UUID orderId = UUID.randomUUID();
+        EventEnvelope<OrderCreated> v1 = orderCreated(orderId);
+        EventEnvelope<OrderCreated> v2 = new EventEnvelope<>(v1.eventId(), v1.type(), 2, v1.occurredAt(), v1.data());
+
+        send(orderId.toString(), json.writeValueAsString(v2));
+
+        List<ConsumerRecord<String, String>> parked = dltRecords(orderId.toString(), Duration.ofSeconds(5));
+        assertThat(parked).hasSize(1);
+        assertThat(header(parked.get(0), "kafka_dlt-exception-message")).contains("unsupported OrderCreated version 2");
+        assertThat(paymentExists(orderId)).isFalse();
+        verify(payments, never()).handle(any());
+    }
+
     @Test
     void eventFailingLongerThanTheRetriesIsParkedOnTheDltAndCanBeReplayed() throws Exception {
         EventEnvelope<OrderCreated> event = orderCreated(UUID.randomUUID());

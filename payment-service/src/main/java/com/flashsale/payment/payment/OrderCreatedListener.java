@@ -37,7 +37,8 @@ class OrderCreatedListener {
     // Group id from spring.kafka.consumer.group-id (payment-service), so tests can give each context its own.
     @KafkaListener(topics = OrderCreated.TOPIC)
     void onOrderCreated(ConsumerRecord<String, String> record, Acknowledgment ack) throws JsonProcessingException {
-        EventEnvelope<OrderCreated> event = json.readValue(record.value(), TYPE).requireValid(OrderCreated.TYPE);
+        EventEnvelope<OrderCreated> event = json.readValue(record.value(), TYPE)
+                .requireValid(OrderCreated.TYPE, OrderCreated.VERSION);
         validate(event.data());
         payments.handle(event);
         ack.acknowledge();

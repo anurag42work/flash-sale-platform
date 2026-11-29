@@ -16,6 +16,13 @@ spring:
     gateway:
       server:
         webflux:
+          httpclient:
+            # Day 2 review: without these, a hung service holds the client's request and a gateway connection for
+            # as long as it hangs. Connect: services answer the TCP handshake in milliseconds, so 2 s means down.
+            # Response: the slowest legit call is an order with many lines (one catalog reserve each, 2 s read
+            # timeout per call), so 15 s, not less. On timeout the gateway answers 504.
+            connect-timeout: 2000
+            response-timeout: 15s
           # Downstream addresses come from env vars: localhost for run-local.sh, container names on the VM.
           # Which paths need a token is decided in SecurityConfig, not here.
           #

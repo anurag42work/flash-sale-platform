@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -22,6 +23,7 @@ final class FakeDownstream {
     private final AtomicReference<Headers> lastRequest = new AtomicReference<>();
     private final AtomicReference<String> lastPath = new AtomicReference<>();
     private final AtomicInteger requests = new AtomicInteger();
+    private volatile long delayMillis;
 
     FakeDownstream(RSAKey signingKey) {
         try {
@@ -34,10 +36,15 @@ final class FakeDownstream {
         server.createContext("/", exchange -> {
             exchange.getRequestBody().readAllBytes();
             requests.incrementAndGet();
+            if (delayMillis > 0) {
+                sleep(delayMillis);
+            }
             lastRequest.set(exchange.getRequestHeaders());
             lastPath.set(exchange.getRequestURI().getRawPath());
             respond(exchange, "{\"downstream\":\"ok\"}");
         });
+        // A thread pool, so one deliberately slow request does not block the others.
+        server.setExecutor(Executors.newCachedThreadPool());
         server.start();
     }
 
@@ -60,10 +67,16 @@ final class FakeDownstream {
         return requests.get();
     }
 
+    /** Every routed request waits this long before answering (a slow or hung service). */
+    void delay(long millis) {
+        delayMillis = millis;
+    }
+
     void reset() {
         lastRequest.set(null);
         lastPath.set(null);
         requests.set(0);
+        delayMillis = 0;
     }
 
     private static void respond(HttpExchange exchange, String json) throws IOException {
@@ -72,6 +85,14 @@ final class FakeDownstream {
         exchange.sendResponseHeaders(200, body.length);
         try (OutputStream out = exchange.getResponseBody()) {
             out.write(body);
+        }
+    }
+
+    private static void sleep(long millis) {
+        try {
+            Thread.sleep(millis);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 }

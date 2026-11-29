@@ -33,7 +33,8 @@ class OrderFailedListener {
 
     @KafkaListener(topics = OrderFailed.TOPIC)
     void onOrderFailed(ConsumerRecord<String, String> record, Acknowledgment ack) throws JsonProcessingException {
-        EventEnvelope<OrderFailed> event = json.readValue(record.value(), TYPE).requireValid(OrderFailed.TYPE);
+        EventEnvelope<OrderFailed> event = json.readValue(record.value(), TYPE)
+                .requireValid(OrderFailed.TYPE, OrderFailed.VERSION);
         validate(event.data());
         inventory.releaseForFailedOrder(event);
         ack.acknowledge();

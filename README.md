@@ -29,25 +29,67 @@ Stack: Java 21, Spring Boot 3.5, Spring Cloud 2025.0, PostgreSQL 16 + Flyway, Re
 | 004 | Poison message / failing event dropped | Default handler: 10 instant attempts, then skipped. Bad JSON and an 8 s DB outage both lost, 0 on any DLT | Backoff (3 attempts) then `<topic>.DLT`; bad data straight to the DLT; `scripts/dlt.sh` lists and replays | [incident](docs/incidents/004-poison-message.md), [decision](docs/decisions/005-dead-letter-topics.md) |
 | 005 | Slow payment provider | Provider 5000 ms, 50 orders: 5 decided, 45 PENDING after 30 s | Resilience4j timeout 2 s, retry with jitter, circuit breaker (failure + slow-call rate), thread-pool bulkhead; fallback FAILED `PROVIDER_UNAVAILABLE` (stock released): 50 of 50 decided in 5.9–6.3 s (2 runs) | [incident](docs/incidents/005-slow-payment.md), [decision](docs/decisions/006-provider-resilience.md) |
 
-## Order saga (Kafka, Day 2)
+## Order flow (async saga over Kafka)
 
+`POST /api/orders` answers **202 Accepted** as soon as the order is saved as PENDING. Payment happens afterwards,
+driven by events, and the order ends **CONFIRMED** or **FAILED** (with its stock given back). Checked end to end on
+the VM (`scripts/vm/e2e-flow.sh`, 2026-11-29: CONFIRMED in ~1 s).
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor C as Client
+    participant G as gateway
+    participant O as order-service
+    participant CA as catalog-service
+    participant K as Kafka
+    participant P as payment-service
+    participant PR as payment provider (mock)
+
+    C->>G: POST /api/orders + JWT + Idempotency-Key
+    G->>O: route (rate limit, X-User-Id from the JWT)
+    O->>CA: reserve stock (HTTP, per item)
+    CA-->>O: reserved (atomic UPDATE ... WHERE available >= qty)
+    Note over O: ONE transaction: order PENDING + outbox row (OrderCreated)
+    O-->>C: 202 Accepted (Location: /api/orders/{id})
+    O->>K: outbox relay publishes order.created (SKIP LOCKED, waits for ack)
+    K->>P: order.created
+    Note over P: skip if eventId already in processed_events
+    P->>PR: charge(orderId = idempotency key)<br/>timeout, retry, circuit breaker, bulkhead
+    PR-->>P: approved / declined
+    Note over P: ONE transaction: processed_events + payment row + outbox row
+    P->>K: relay publishes payment.completed or payment.failed
+
+    alt payment completed
+        K->>O: payment.completed
+        Note over O: processed_events + UPDATE ... SET CONFIRMED WHERE status = 'PENDING'
+    else payment failed (declined, or provider unavailable)
+        K->>O: payment.failed
+        Note over O: processed_events + FAILED WHERE status = 'PENDING' + outbox row (OrderFailed)
+        O->>K: relay publishes order.failed
+        K->>CA: order.failed
+        Note over CA: processed_events + stock released (once)
+    end
+
+    C->>G: GET /api/orders/{id}
+    G->>O: route
+    O-->>C: CONFIRMED / FAILED
 ```
-POST /api/orders -> order PENDING + outbox row (one transaction) -> 202
-order-service relay --order.created--> payment-service: charge (idempotent per order) -> payment row + outbox
-payment-service relay --payment.completed--> order-service: PENDING -> CONFIRMED
-                     --payment.failed-->    order-service: PENDING -> FAILED + outbox --order.failed--> catalog: stock released
-```
 
-Not run end to end across all services yet (each service's side is tested with Testcontainers Kafka). The full
-run is planned on the VM (step 2.8).
+**When something goes wrong**
 
-Every consumer is idempotent: the event id goes into `processed_events` in the same transaction as the change,
-and the Kafka offset is acknowledged only after the commit (at-least-once delivery, each event applied once).
-Status changes only happen from PENDING. Details: [decision 003](docs/decisions/003-dual-write.md),
-[decision 004](docs/decisions/004-saga-stock-release.md).
+| Problem | What happens | Where |
+|---|---|---|
+| Kafka down while ordering | Orders still get 202; events wait in the outbox and go out when Kafka is back | [incident 003](docs/incidents/003-dual-write.md) |
+| The same event delivered twice | Every consumer records the eventId in `processed_events` in the same transaction as its change, and acks the offset only after the commit (at-least-once delivery, each event applied once) | [decision 004](docs/decisions/004-saga-stock-release.md) |
+| A message that can't be processed | Retried 3 times (1 s, then 2 s apart), then parked on `<topic>.DLT`; bad data (broken JSON, invalid fields, unknown event version) goes there at once | [incident 004](docs/incidents/004-poison-message.md) |
+| Payment provider slow or down | 2 s timeout, retries with backoff, circuit breaker; the payment ends FAILED `PROVIDER_UNAVAILABLE` and the stock is released | [incident 005](docs/incidents/005-slow-payment.md) |
+| An order's payment event never arrives | Every 60 s a job settles orders PENDING for more than 10 min with payment-service's answer (one instance at a time) | [decision 007](docs/decisions/007-stuck-order-reconciliation.md) |
 
-A message a consumer can't process is retried 3 times (1 s, then 2 s apart) and then parked on `<topic>.DLT`.
-Malformed or invalid messages go there at once. To inspect and replay (Git Bash, infra running):
+Status changes only happen from PENDING, so late or repeated events can't move an order twice.
+
+Inspect and replay dead-letter topics (Git Bash with the local infra; on the VM add
+`COMPOSE_FILE=deploy/compose.yml ENV_FILE=/opt/flashsale/.env`):
 
 ```bash
 scripts/dlt.sh topics                               # DLT topics and message counts

@@ -26,8 +26,9 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
 
 ## Medium
 
-- [ ] **Gateway returns 500 when a downstream service is down** (connection refused); no timeout or circuit breaker.
-  → Not covered by 2.5 (that was the payment provider). Planned: Spring Cloud CircuitBreaker + timeouts on gateway routes (2.9 review decides: 2.9 or Day 3).
+- [ ] **Gateway returns 500 when a downstream service is down** (connection refused) and has no circuit breaker.
+  Timeouts are done (2.9: connect 2 s, response 15 s → 504). Still: map refused connections to a 503 ProblemDetail and add
+  Spring Cloud CircuitBreaker per route. → Day 3.
 - [ ] **Start every built image once in CI** (source: step 2.8). Tests run on a full JDK; the runtime image is a JRE with fewer
   modules (`jdk.random` missing crashed payment-service on the VM). A CI job that starts each image and waits for
   readiness (with Testcontainers or a small compose) catches this before deploy. → Day 3 (step 3.2).
@@ -38,8 +39,15 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
 
 ## Low
 
-- [ ] **Sent outbox rows are never deleted** (source: step 2.2). Add a daily `DELETE FROM outbox WHERE sent_at < now() - 7 days`
-  like the idempotency cleanup. → Day 4 tuning (or with 2.6).
+- [ ] **Sent outbox rows and `processed_events` are never deleted** (source: steps 2.2, 2.3, Day 2 review). One daily cleanup per
+  service: `DELETE FROM outbox WHERE sent_at < now() - 7 days` and `DELETE FROM processed_events WHERE processed_at < now() - 7 days`.
+  7 days must stay longer than any redelivery (DLT replays included), or a late duplicate is processed again. → Day 4 tuning.
+- [ ] **Kafka auto-creates topics** (source: Day 2 review). A typo in a topic name silently creates a new topic with broker
+  defaults. Set `KAFKA_AUTO_CREATE_TOPICS_ENABLE: false` in `deploy/compose.yml` (every topic is declared by a service). → Day 3 redeploy.
+- [ ] **Order creation reserves stock one item at a time over HTTP** (source: Day 2 review). Latency grows with the number of
+  lines (each up to the 2 s read timeout). Options: one batch reserve endpoint, or parallel calls. → Day 4 (measure first).
+- [ ] **The correlation id stops at Kafka** (source: Day 2 review). Logs can't follow one order from the gateway through payment
+  and catalog. Put it (or a trace id) in a Kafka header and the MDC of each listener. → Day 4 (step 4.2, tracing).
 - [ ] **Order total can overflow `numeric(12,2)`**: price allows 10 integer digits, × quantity 100 × 50 lines.
   The save fails with a 500 *after* stock was reserved (since 2.2 the reservations are released, but the user gets a 500).
   Fix: cap the order total (or the price) and reject with 422 before reserving.
