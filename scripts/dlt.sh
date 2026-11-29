@@ -13,13 +13,15 @@
 # Limitation: the console tools treat one line as one message, so a value containing a newline can't be replayed
 # with this script (our services only publish single-line JSON).
 #
-# Compose file: deploy/compose.infra.yml (laptop). On the VM: COMPOSE_FILE=deploy/compose.yml scripts/dlt.sh ...
+# Compose file: deploy/compose.infra.yml (laptop). On the VM (secrets are required by compose.yml):
+#   COMPOSE_FILE=deploy/compose.yml ENV_FILE=/opt/flashsale/.env scripts/dlt.sh ...
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 export MSYS_NO_PATHCONV=1 # Git Bash: don't rewrite /opt/kafka/... into Windows paths
 
 COMPOSE_FILE=${COMPOSE_FILE:-deploy/compose.infra.yml}
+ENV_FILE=${ENV_FILE:-}
 BOOTSTRAP=localhost:9092
 BIN=/opt/kafka/bin
 SEP='|DLT-KEY|' # between key and value on the console; never appears in our keys (UUIDs)
@@ -27,7 +29,9 @@ SEP='|DLT-KEY|' # between key and value on the console; never appears in our key
 KAFKA_ENV=(-e KAFKA_HEAP_OPTS=-Xmx128m)
 
 kafka() {
-  docker compose -f "$COMPOSE_FILE" exec -T "${KAFKA_ENV[@]}" kafka "$@"
+  local env_args=()
+  if [ -n "$ENV_FILE" ]; then env_args=(--env-file "$ENV_FILE"); fi
+  docker compose -f "$COMPOSE_FILE" "${env_args[@]}" exec -T "${KAFKA_ENV[@]}" kafka "$@"
 }
 
 usage() {

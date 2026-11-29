@@ -1,0 +1,18 @@
+# What `docker build` may NOT see (the build context is the repo root, see deploy/Dockerfile).
+# Secrets first: they must never end up in an image layer.
+.env
+.env.*
+!.env.example
+keys/
+**/*.pem
+
+# Not needed to build, and large.
+.git/
+.github/
+.idea/
+.vscode/
+.claude/
+**/target/
+docs/
+loadtest/
+*.log

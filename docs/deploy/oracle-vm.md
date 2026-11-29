@@ -175,8 +175,88 @@ It ends with `All checks passed.` That's Day 0 done.
 | `docker: permission denied ... docker.sock` | You haven't logged out and in since the `docker` part |
 | `apt` "Could not get lock" | Automatic updates are running right after boot: wait a few minutes and retry |
 
+## 10. Deploy the whole platform (step 2.8)
+Everything runs from `deploy/compose.yml`: Postgres, Redis, Kafka and the 5 services, each with a memory limit, on
+one internal Docker network. **Only the gateway is published, on the VM's `127.0.0.1:8080`.** Nothing is reachable
+from the internet except Nginx (80/443). Design and alternatives: `docs/decisions/009-vm-deployment.md`.
+
+### Deploy (as ubuntu, no sudo)
+```bash
+bash /opt/flashsale/src/scripts/vm/manual-deploy.sh
+```
+| Step | What happens |
+|---|---|
+| `git pull --ff-only` | Fetches the latest `main` into `/opt/flashsale/src` (`--no-pull` skips this) |
+| `.env` | First run: adds random passwords (`POSTGRES_PASSWORD`, `*_DB_PASSWORD`), `APP_UID`/`APP_GID`, `KEYS_DIR`. Later runs only add what's missing, never change a value (Postgres sets the role passwords once) |
+| `keys/` | First run: creates the JWT RS256 key pair (`jwt-private.pem` 600, folder 700). Kept afterwards (a new key logs everyone out) |
+| `docker compose config` | Stops early if a secret is missing or the compose file is broken |
+| build ×5, one after another | `deploy/Dockerfile` with `SERVICE=<name>`: Maven inside Docker, then a small non-root JRE image. Prints the time per image. The first build downloads base images and all Maven dependencies; later builds reuse the cache |
+| `docker compose up -d` | Starts or recreates what changed. Order: Postgres/Redis/Kafka healthy → services → gateway |
+| wait for healthy (max 5 min) | Every container has a healthcheck (`/actuator/health/readiness` for the services) |
+| `docker image prune -f` | Deletes old untagged images so the disk doesn't fill up |
+| status | `docker compose ps` and `docker stats` (memory per container) |
+
+**Please paste the build times and the `docker stats` table:** they go into `docs/progress.md` as the first
+measured numbers on the VM.
+
+### End-to-end check
+```bash
+bash /opt/flashsale/src/scripts/vm/e2e-flow.sh
+```
+It runs the whole flow through the gateway:
+1. An admin is registered (once) and promoted to ADMIN with one `psql` `UPDATE` (public sign-up always creates
+   USER). Its password is kept in `.env` as `E2E_ADMIN_PASSWORD`.
+2. The admin creates a product with 10 in stock.
+3. A new buyer registers, logs in, and orders 2.
+4. The script polls the order until payment has decided.
+5. It checks the stock: **CONFIRMED** → 8 left, **FAILED** (the mock provider declines 10 %) → back to 10 after
+   the saga's release.
+
+It ends with `PASSED: ...`. Run it at most a few times a minute: login is rate-limited to 5 per minute per IP.
+
+### Use the API from your laptop: SSH tunnel
+```powershell
+ssh -i $env:USERPROFILE\.ssh\oracle-vm.key -L 8080:localhost:8080 ubuntu@<IP>
+```
+While that window stays open, `http://localhost:8080` **on your laptop** is the VM's gateway (`-L` forwards your
+local port 8080 through SSH to `localhost:8080` on the VM). Nothing is opened to the internet. Example from a
+second PowerShell window:
+```powershell
+curl.exe -s http://localhost:8080/api/products?size=3
+```
+
+### Check that nothing internal is exposed
+```bash
+sudo ss -tlnp | grep -E ':(8080|8081|8082|8083|8084|5432|6379|9092)\b'
+```
+Expected: one line, `127.0.0.1:8080` (docker-proxy). Nothing on `0.0.0.0` or `*`.
+
+### Everyday commands
+```bash
+cd /opt/flashsale/src
+alias dc='docker compose -f deploy/compose.yml --env-file /opt/flashsale/.env'
+dc ps                              # what runs, health
+dc logs -f --tail=100 order-service # follow one service's logs
+dc restart payment-service         # restart one service
+dc stop                            # stop everything (data stays)
+dc up -d                           # start again without rebuilding
+COMPOSE_FILE=deploy/compose.yml ENV_FILE=/opt/flashsale/.env scripts/dlt.sh topics   # dead-letter topics
+```
+**Careful:** `dc down -v` deletes the Postgres and Kafka volumes, so **all data is gone**. Postgres then
+initialises again with the passwords from `.env`, which still match.
+
+### Troubleshooting the deploy
+| Symptom | Likely cause → fix |
+|---|---|
+| `required variable ... is missing a value` | `.env` is incomplete: run `manual-deploy.sh` (it adds what's missing) |
+| A build dies or the VM gets very slow | Memory while compiling: check `free -h` (swap should be 4 GB, bootstrap `system`). Builds run one at a time on purpose |
+| `Failed to validate Maven distribution SHA-256` | The build stage is missing `unzip`; make sure the repo is up to date (`deploy/Dockerfile` installs it) |
+| auth-service unhealthy, log says it can't read `/keys/...` | `APP_UID`/`APP_GID` in `.env` don't match the owner of `/opt/flashsale/keys` (`ls -ln /opt/flashsale/keys`) |
+| A service unhealthy: `password authentication failed` | The password in `.env` was changed after Postgres was first initialised. Put the old value back, or reset the data (`dc down -v`, deletes everything) |
+| `dc logs <service>` shows `OutOfMemoryError` and restarts | Its `mem_limit` is too small for the load: raise it in `deploy/compose.yml` and redeploy |
+| A container stays `(health: starting)` and `dc ps` shows "Up 5 seconds" long after the deploy | It's in a **restart loop** (it crashes, Docker restarts it). `docker inspect <container> --format '{{.RestartCount}} {{.State.ExitCode}} {{.State.OOMKilled}}'`, then `dc logs --tail=80 <service>` for the first `Caused by`. `manual-deploy.sh` prints both when it times out |
+| `No implementation of the random number generator algorithm ...` (or another class missing at startup only on the VM) | The runtime image is a JRE with fewer JDK modules than the JDK the tests use (here `jdk.random`). Use an API from `java.base`, or add the module to the runtime |
+
 ## What comes next
-- **Step 2.8:** `deploy/compose.yml` (all services + infra with memory limits, only the gateway published on
-  127.0.0.1), a Dockerfile per service, and `scripts/vm/manual-deploy.sh` (pull, build on the VM one image at a
-  time, `docker compose up -d`). Then the full flow over an SSH tunnel.
-- **Day 3:** Nginx proxies `https://<DOMAIN>` to the gateway, and GitHub Actions builds and deploys.
+- **Day 3:** Nginx proxies `https://<DOMAIN>` to the gateway. GitHub Actions builds the arm64 images and deploys
+  them, so the VM no longer compiles.

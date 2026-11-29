@@ -2,6 +2,7 @@ package com.flashsale.payment.provider;
 
 import java.math.BigDecimal;
 import java.util.Map;
+import java.util.Random;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.random.RandomGenerator;
@@ -26,7 +27,10 @@ public class MockPaymentProvider {
 
     @Autowired // two constructors: tell Spring which one to use (the other is for tests with a fixed random)
     MockPaymentProvider(ProviderProperties properties) {
-        this(properties, RandomGenerator.getDefault());
+        // java.util.Random lives in java.base, which every runtime has. Not RandomGenerator.getDefault(): its
+        // algorithm (L32X64MixRandom) is in the jdk.random module, which the eclipse-temurin JRE image leaves out.
+        // On the VM that crashed the service at startup in a restart loop (step 2.8). Random is thread-safe.
+        this(properties, new Random());
     }
 
     MockPaymentProvider(ProviderProperties properties, RandomGenerator random) {
