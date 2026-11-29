@@ -7,28 +7,28 @@
 # Secrets come from /opt/flashsale/.env (created by manual-deploy.sh, chmod 600, never in git). `${VAR:?}` makes
 # compose refuse to start when one is missing. Nothing is published except the gateway, on 127.0.0.1 only:
 # Docker-published ports skip the host firewall, and catalog/order/payment trust identity headers and /internal/**.
-# Nginx (80/443) proxies to the gateway from Day 3; until then use an SSH tunnel (docs/deploy/oracle-vm.md).
+# Nginx (80/443, deploy/nginx/flashsale.conf) proxies /api/ to it (step 3.1).
 #
-# Memory limits (VM: 12 GB): ~5 GB for this stack, the rest for Day 4 observability, builds and the OS.
-# JVMs size their heap to 70 % of their limit (deploy/Dockerfile). Starting points: measure with `docker stats`.
+# Resources (VM: 2 OCPU / 12 GB). Budget table + reasons: docs/decisions/011-docker-images.md.
+#   mem_limit: ~5 GB for this stack, the rest for Day 4 observability, the OS and headroom. JVMs size their heap to
+#              70 % of it (deploy/Dockerfile). Starting points: measure with `docker stats`.
+#   cpus:      a CAP, not a reservation: idle containers leave the cores to the others, so the sum may exceed 2.
+#              No single container may take both cores; at least half a core stays free for the OS, Nginx and SSH.
+# The Java services' healthchecks are in the image (deploy/Dockerfile HEALTHCHECK on /actuator/health/readiness).
 
 name: flashsale
 
 x-service: &service
   restart: unless-stopped
+  cpus: 1.5
   environment: &service-env
     JWT_ISSUER: flash-sale-auth
-  healthcheck: &service-health
-    # busybox wget is in the alpine JRE image. Readiness = the app can serve (DB, Kafka connections up).
-    interval: 10s
-    timeout: 5s
-    retries: 12
-    start_period: 60s
 
 services:
   postgres:
     image: postgres:16.16-alpine
     mem_limit: 1g
+    cpus: 1.5
     environment:
       POSTGRES_USER: postgres
       POSTGRES_DB: postgres
@@ -52,6 +52,7 @@ services:
   redis:
     image: redis:7.4.12-alpine
     mem_limit: 128m
+    cpus: 0.5
     # Rate-limit buckets only: no persistence. Evict least-recently-used keys at 64 MB.
     command: ["redis-server", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru",
               "--save", "", "--appendonly", "no"]
@@ -65,6 +66,7 @@ services:
   kafka:
     image: apache/kafka:3.9.1
     mem_limit: 1g
+    cpus: 1.0
     environment:
       KAFKA_HEAP_OPTS: "-Xmx512m -Xms512m"
       KAFKA_LOG_DIRS: /var/lib/kafka/data
@@ -83,6 +85,9 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
       KAFKA_NUM_PARTITIONS: 3
+      # Every topic (and its .DLT) is declared by a service as a NewTopic bean. Without this, a typo in a topic name
+      # would silently create a new topic with broker defaults (Day 2 review).
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "false"
     volumes:
       - kafkadata:/var/lib/kafka/data
     healthcheck:
@@ -95,7 +100,7 @@ services:
 
   auth-service:
     <<: *service
-    build: { context: .., dockerfile: deploy/Dockerfile, args: { SERVICE: auth-service } }
+    build: { context: .., dockerfile: deploy/Dockerfile, args: { SERVICE: auth-service, PORT: 8081 } }
     image: flashsale/auth-service:local
     mem_limit: 512m
     # Same uid/gid as the owner of /opt/flashsale/keys (written to .env by manual-deploy.sh), so the app can read
@@ -109,15 +114,12 @@ services:
       JWT_PUBLIC_KEY: file:/keys/jwt-public.pem
     volumes:
       - ${KEYS_DIR:-/opt/flashsale/keys}:/keys:ro
-    healthcheck:
-      <<: *service-health
-      test: ["CMD", "wget", "-qO-", "http://localhost:8081/actuator/health/readiness"]
     depends_on:
       postgres: { condition: service_healthy }
 
   catalog-service:
     <<: *service
-    build: { context: .., dockerfile: deploy/Dockerfile, args: { SERVICE: catalog-service } }
+    build: { context: .., dockerfile: deploy/Dockerfile, args: { SERVICE: catalog-service, PORT: 8082 } }
     image: flashsale/catalog-service:local
     mem_limit: 640m
     environment:
@@ -125,16 +127,13 @@ services:
       DB_URL: jdbc:postgresql://postgres:5432/catalog_db
       DB_PASSWORD: ${CATALOG_DB_PASSWORD:?missing in .env}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
-    healthcheck:
-      <<: *service-health
-      test: ["CMD", "wget", "-qO-", "http://localhost:8082/actuator/health/readiness"]
     depends_on:
       postgres: { condition: service_healthy }
       kafka: { condition: service_healthy }
 
   order-service:
     <<: *service
-    build: { context: .., dockerfile: deploy/Dockerfile, args: { SERVICE: order-service } }
+    build: { context: .., dockerfile: deploy/Dockerfile, args: { SERVICE: order-service, PORT: 8083 } }
     image: flashsale/order-service:local
     mem_limit: 640m
     environment:
@@ -144,16 +143,13 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       CATALOG_URL: http://catalog-service:8082
       PAYMENT_URL: http://payment-service:8084
-    healthcheck:
-      <<: *service-health
-      test: ["CMD", "wget", "-qO-", "http://localhost:8083/actuator/health/readiness"]
     depends_on:
       postgres: { condition: service_healthy }
       kafka: { condition: service_healthy }
 
   payment-service:
     <<: *service
-    build: { context: .., dockerfile: deploy/Dockerfile, args: { SERVICE: payment-service } }
+    build: { context: .., dockerfile: deploy/Dockerfile, args: { SERVICE: payment-service, PORT: 8084 } }
     image: flashsale/payment-service:local
     mem_limit: 512m
     environment:
@@ -165,16 +161,13 @@ services:
       PAYMENT_PROVIDER_LATENCY_MS: ${PAYMENT_PROVIDER_LATENCY_MS:-100}
       PAYMENT_PROVIDER_FAILURE_RATE: ${PAYMENT_PROVIDER_FAILURE_RATE:-10}
       PAYMENT_PROVIDER_ERROR_RATE: ${PAYMENT_PROVIDER_ERROR_RATE:-0}
-    healthcheck:
-      <<: *service-health
-      test: ["CMD", "wget", "-qO-", "http://localhost:8084/actuator/health/readiness"]
     depends_on:
       postgres: { condition: service_healthy }
       kafka: { condition: service_healthy }
 
   gateway-service:
     <<: *service
-    build: { context: .., dockerfile: deploy/Dockerfile, args: { SERVICE: gateway-service } }
+    build: { context: .., dockerfile: deploy/Dockerfile, args: { SERVICE: gateway-service, PORT: 8080 } }
     image: flashsale/gateway-service:local
     mem_limit: 512m
     environment:
@@ -184,12 +177,10 @@ services:
       ORDER_URL: http://order-service:8083
       AUTH_JWKS_URI: http://auth-service:8081/.well-known/jwks.json
       REDIS_HOST: redis
-    # The ONLY published port, and only on the VM's loopback. Reach it via an SSH tunnel (or Nginx from Day 3).
+    # The ONLY published port, and only on the VM's loopback: Nginx proxies to it. This is also what makes the
+    # gateway's trust in X-Forwarded-For safe (server.forward-headers-strategy: native): only Nginx can connect.
     ports:
       - "127.0.0.1:8080:8080"
-    healthcheck:
-      <<: *service-health
-      test: ["CMD", "wget", "-qO-", "http://localhost:8080/actuator/health/readiness"]
     depends_on:
       redis: { condition: service_healthy }
       auth-service: { condition: service_healthy }
