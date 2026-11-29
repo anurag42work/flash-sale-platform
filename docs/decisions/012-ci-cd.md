@@ -1,0 +1,119 @@
+# Decision 012: CI/CD with GitHub Actions (test → publish → deploy → smoke test)
+
+**Status:** accepted (step 3.2, 2026-11-29) · **Scope:** `.github/workflows/`, `scripts/vm/deploy.sh`,
+`scripts/vm/rollback.sh`, `scripts/vm/lib.sh`, `scripts/ci/`, `deploy/compose.yml` (`image:`)
+
+Builds on [decision 009](009-vm-deployment.md) (VM layout, secrets on the VM) and
+[decision 011](011-docker-images.md) (multi-arch images without QEMU, image HEALTHCHECK).
+
+## The pipeline in one picture
+```
+pull request ──> ci.yml: test (mvn verify) ─┐
+                         stack (8 containers + e2e) ─┘──> green check on the PR (required by branch protection)
+
+push to main ──> deploy.yml: ci (calls ci.yml) ──> publish (5 images, amd64+arm64, GHCR)
+                                              ──> deploy (SSH -> deploy.sh <sha> on the VM) ──> smoke test over HTTPS
+```
+
+## 1. One pipeline per push: `deploy.yml` calls `ci.yml` (chosen) vs `workflow_run`
+- `ci.yml` runs on `pull_request` and as a reusable workflow (`workflow_call`). `deploy.yml` runs on `push` to
+  `main` and starts with `uses: ./.github/workflows/ci.yml`. `publish` and `deploy` then `needs:` it, so nothing is
+  published or deployed unless the same commit's tests passed, and the whole chain is one run in the Actions tab.
+- CI runs on pull requests and on `main`, not on every push to a feature branch: work reaches `main` only through a
+  PR (CLAUDE.md), and the PR run is the check that branch protection requires.
+- **Alternative:** `deploy.yml` with `on: workflow_run` (what the five-day plan says). It runs the workflow
+  file from the default branch, not the commit being deployed. It appears as a separate run, and you have to pass
+  `head_sha` along yourself and check `conclusion == success` by hand. That's more moving parts for the same
+  result.
+
+## 2. What CI tests
+| Job | What | Why |
+|---|---|---|
+| `test` | `./mvnw -B verify`: all modules, unit tests + Testcontainers ITs (Docker is on `ubuntu-24.04` runners) | The full suite, which the 8 GB laptop never runs (CLAUDE.md) |
+| `stack` | Build the 5 images, start the whole `deploy/compose.yml` with **fresh volumes**, wait for 8/8 healthy, run `e2e-flow.sh`, check that every Kafka consumer group has partitions | Starts every runtime image once: the `jdk.random` crash (step 2.8) would have failed here. It also tests the fresh Kafka volume with auto-create off (todo from 3.1) on every run |
+
+- The runner has 16 GB, and the compose limits add up to ~5 GB.
+- Builds run one after another, as on the VM: they share the Maven cache mount, and parallel writes to one
+  `~/.m2` aren't safe.
+- **Trade-off:** `stack` builds its own amd64 images from the same commit. It does not test the exact bytes that
+  `publish` pushes. "Build once, test the artifact, deploy it" would publish first and let `stack` pull, but PRs
+  (forks especially) can't push to the registry, and it makes every main run slower. Same Dockerfile + same commit
+  is close enough here. The VM's own health wait then checks the real arm64 images.
+
+## 3. Registry: GHCR, public packages (chosen) vs private + a token on the VM
+- Images: `ghcr.io/<owner>/flashsale/<service>:<git-sha>` and `:latest`. They are nested under `flashsale/` so they
+  don't clash with other projects of the same owner (the plan's shorter `ghcr.io/<owner>/<service>` would).
+- `publish` logs in with the built-in `GITHUB_TOKEN` (`packages: write`, only in that job). There is no personal
+  token in CI.
+- The label `org.opencontainers.image.source` links each package to the repo.
+- **Packages are public.** The repo is public, and the images contain no secrets (`.dockerignore` keeps `.env`,
+  `keys/` and `*.pem` out; passwords and JWT keys only exist on the VM). The VM pulls without logging in.
+- **Alternative:** private packages + a `read:packages` personal access token stored on the VM. Nobody else can
+  pull, but it's one more long-lived secret to keep and rotate, and it is pointless while the source is public.
+- Note: GitHub creates new packages as private. After the first `publish`, set each of the 5 to public once
+  (runbook section 12), then re-run the failed `deploy` job.
+
+## 4. The tag is the git sha (chosen) vs only `latest` or version numbers
+- `IMAGE_TAG=<40-char sha>` in `/opt/flashsale/.env` says exactly which commit runs. Rollback = deploy an older
+  sha. `latest` is pushed for convenience only; the VM never deploys `latest`, because "latest" changes under you.
+- **Alternative:** semantic versions (`v1.4.2`). Readable, but they need a release step. Overkill for
+  trunk-based continuous deploy.
+
+## 5. Deploying: SSH + one script on the VM (chosen) vs a pull agent or a third-party action
+- The job runs `ssh deploy-key@VM <sha>`. On the VM, `scripts/vm/deploy.sh <sha>`:
+  1. checks the sha (40 hex characters)
+  2. checks out that commit, so the compose file and Nginx config match the images
+  3. sets `IMAGE_TAG` and keeps the old value as `PREVIOUS_IMAGE_TAG`
+  4. `compose pull`, then `up -d --no-build`
+  5. waits for healthy, printing the same diagnostics as `manual-deploy.sh` (shared in `scripts/vm/lib.sh`)
+  6. removes older image tags, keeping the current and previous ones
+- The job then smoke-tests `https://<domain>/actuator/health` (and one `/api/products` call) through Nginx, from
+  outside, and fails if it isn't UP within ~2 minutes.
+  The smoke test doesn't check *which* version answers. `deploy.sh` has already waited for the new containers to be
+  healthy, and the ssh step fails otherwise. The smoke test adds the outside path: DNS, TLS, Nginx.
+- Plain `ssh`, not `appleboy/ssh-action`: one less third-party action that gets the private key. All
+  third-party actions are pinned by commit sha, so a moved tag can't change the code that runs.
+- **Alternative:** a pull-based agent on the VM (Watchtower, or a cron job that checks the registry). No inbound
+  SSH from CI, but deploys are no longer tied to a pipeline run. You couldn't tell from GitHub whether a deploy
+  worked, and there's one more service. Not asked for (CLAUDE.md: no new services).
+
+## 6. The CI SSH key can only deploy (chosen) vs a normal key for `ubuntu`
+- A **separate ed25519 key pair just for GitHub Actions**. It's never your personal key, so you can revoke it
+  alone. In `~/.ssh/authorized_keys` it has `restrict,command="bash /opt/flashsale/src/scripts/vm/deploy.sh"`:
+  - `restrict`: no shell, no port forwarding, no agent forwarding, no TTY
+  - `command=`: whatever the client asks to run, sshd runs `deploy.sh`, and the requested text (the sha) arrives
+    in `SSH_ORIGINAL_COMMAND`. `deploy.sh` accepts only a 40-hex sha.
+  - A stolen CI key can only redeploy a commit that is already on GitHub. Anyone who can merge to `main` already
+    controls what runs on the VM, so nothing extra is exposed.
+- The host key is pinned: `VM_SSH_KNOWN_HOSTS` is copied from the VM's own `/etc/ssh/ssh_host_ed25519_key.pub`,
+  not scanned over the network, and the job uses `StrictHostKeyChecking=yes`. Without that, someone between
+  GitHub and the VM could pose as the VM. (`StrictHostKeyChecking=no` is the common shortcut that throws that
+  protection away.)
+- `deploy.sh` wraps everything in a `main` function called on the last line. Bash then has read the whole script
+  before `git checkout` replaces the file it is running from.
+- **Alternative:** a plain key for `ubuntu`. It's simpler, but a leaked key is a full shell with Docker access,
+  which on this VM is root in all but name.
+
+## 7. Rollback by hand (chosen) vs automatic rollback
+- `scripts/vm/rollback.sh [sha]` = `deploy.sh` with the given sha, or with `PREVIOUS_IMAGE_TAG`. The previous
+  images are still on the VM, so it's fast and works even if GHCR is down.
+- A failed deploy fails the job (red in Actions) and prints the rollback command. The stack is left as it is for
+  you to look at.
+- **Alternative:** `deploy.sh` rolls back by itself when the new version is unhealthy. Less downtime, but
+  failures get hidden ("green" after a silent rollback), and it's easy to get wrong for DB migrations: Flyway
+  migrations only go forward. Possible later, once there's alerting (Day 4).
+
+## 8. Guard rails
+- `concurrency: production` (no cancel): two pushes never deploy at the same time; the second waits.
+- `environment: production` in the deploy job: GitHub shows a deployment history with the URL, and you can add
+  required reviewers later without changing the workflow.
+- Minimal `permissions:` per workflow and job (`contents: read`; `packages: write` only for `publish`).
+- Secrets are only passed via `env:` and never echoed. The SSH key is written to a `600` file and deleted at the end
+  (the runner is thrown away anyway).
+- Branch protection on `main`: PR required + the `CI` checks must pass (from Day 3, five-day plan).
+
+## 9. What stays manual
+- `manual-deploy.sh` (build on the VM) stays as the fallback if GitHub Actions or GHCR is down. It now forces
+  `IMAGE_PREFIX=flashsale IMAGE_TAG=local`, so it never mixes local builds with registry tags.
+- First-time secrets (`.env` passwords, JWT keys) are still created by `manual-deploy.sh`; `deploy.sh` refuses to
+  run when `.env` is incomplete. Rotating them is still an open topic (decision 009).

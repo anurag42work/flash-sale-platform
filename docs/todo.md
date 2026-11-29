@@ -32,7 +32,7 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
 - [ ] **Start every built image once in CI** (source: step 2.8). Tests run on a full JDK; the runtime image is a JRE with fewer
   modules (`jdk.random` missing crashed payment-service on the VM). A CI job that starts each image and waits for
   readiness catches this before deploy. Since step 3.1 the image has its own `HEALTHCHECK`, so CI can `docker run` it and
-  wait for `healthy`. → Day 3 (step 3.2).
+  wait for `healthy`. Step 3.2: the `stack` job in ci.yml does this (remove after its first green run on a PR). → Day 3 (step 3.2).
 - [ ] **Rate limiter running open unnoticed** (source: step 2.7). With Redis down, limits are off (fail open, by design).
   Alert on Redis being unreachable / limiter errors. → Day 4 (step 4.1).
 - [ ] **No alert when messages land on a DLT** (source: step 2.4). Add a metric (DLT end offsets or a counter in
@@ -44,7 +44,7 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
   another service creates (e.g. payment listens to `order.created`, created by order-service). Expected: `UNKNOWN_TOPIC_OR_PARTITION`
   warnings until the producer starts, then partitions assigned. Verify once on the VM (`dc down` + remove only `kafkadata`, or a
   scratch compose project) with `kafka-consumer-groups.sh --describe --all-groups`. If a consumer stays unassigned: each service
-  also declares the topics it consumes. → Day 3 (step 3.2 deploy check).
+  also declares the topics it consumes. Step 3.2: `stack.sh kafka-check` in CI checks it on every run (remove after the first green run).
 - [ ] **Sent outbox rows and `processed_events` are never deleted** (source: steps 2.2, 2.3, Day 2 review). One daily cleanup per
   service: `DELETE FROM outbox WHERE sent_at < now() - 7 days` and `DELETE FROM processed_events WHERE processed_at < now() - 7 days`.
   7 days must stay longer than any redelivery (DLT replays included), or a late duplicate is processed again. → Day 4 tuning.

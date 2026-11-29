@@ -290,5 +290,109 @@ for the API.
 | Every user gets 429 on login at once | Nginx is appending instead of overwriting `X-Forwarded-For`, or the gateway lost `forward-headers-strategy: native`: all clients share one bucket |
 | `no certificate for <DOMAIN>` | Run the `https` part first; the domain must be exactly the one certbot used |
 
+## 12. CI/CD: GitHub Actions deploys every push to `main` (step 3.2)
+Pipeline and alternatives: [decision 012](../decisions/012-ci-cd.md). In short:
+- a PR runs `ci.yml`: `test` (mvn verify) and `stack` (all 8 containers + e2e on the runner)
+- a push to `main` runs `deploy.yml`: CI → 5 images (amd64 + arm64) to `ghcr.io/<owner>/flashsale/<service>:<sha>` →
+  SSH → `scripts/vm/deploy.sh <sha>` → smoke test over HTTPS
+
+### One-time setup
+**1. A key pair only for GitHub Actions** (laptop, PowerShell; no passphrase, because CI can't type one):
+```powershell
+ssh-keygen -t ed25519 -f $env:USERPROFILE\.ssh\flashsale-deploy -N '""' -C github-actions-deploy
+Get-Content $env:USERPROFILE\.ssh\flashsale-deploy.pub
+```
+**2. Let that key run ONLY `deploy.sh`.** First copy the public key to the VM (laptop, PowerShell), then log in
+with **your own** key:
+```powershell
+scp -i $env:USERPROFILE\.ssh\oracle-vm.key $env:USERPROFILE\.ssh\flashsale-deploy.pub ubuntu@<IP>:/tmp/flashsale-deploy.pub
+ssh -i $env:USERPROFILE\.ssh\oracle-vm.key ubuntu@<IP>
+```
+Then **on the VM** (bash, prompt `ubuntu@...`). Not in PowerShell: there `>> ~/.ssh/authorized_keys` would write a
+file on the laptop.
+```bash
+echo "restrict,command=\"bash /opt/flashsale/src/scripts/vm/deploy.sh\" $(tr -d '\r' < /tmp/flashsale-deploy.pub)" >> ~/.ssh/authorized_keys && rm /tmp/flashsale-deploy.pub
+tail -n 1 ~/.ssh/authorized_keys   # ONE line: restrict,command="bash ..." ssh-ed25519 AAAA... github-actions-deploy
+```
+`tr -d '\r'` removes Windows line endings from the copied file.
+| Part | Why |
+|---|---|
+| `restrict` | No shell, no port/agent/X11 forwarding, no TTY for this key |
+| `command="bash .../deploy.sh"` | Whatever the client asks for, sshd runs `deploy.sh`. The requested text (the sha) arrives in `SSH_ORIGINAL_COMMAND`, and anything but a 40-hex sha is refused |
+
+Your own key (`oracle-vm.key`) is a different line, so nothing changes for you.
+
+Check (laptop, PowerShell, after `exit` from the VM; a failed try counts for fail2ban, 5 in 10 min = 1 h ban): `ssh -i $env:USERPROFILE\.ssh\flashsale-deploy ubuntu@<IP> hello`. The expected answer is
+`ERROR: usage: deploy.sh <full 40-character git sha> (got: 'hello')`: the key works, and it can only deploy.
+
+**3. The VM's host key, read on the VM itself** (VM, bash; not scanned over the network, which could be intercepted):
+```bash
+awk -v ip=<IP> '{ print ip, $1, $2 }' /etc/ssh/ssh_host_ed25519_key.pub
+```
+**4. Secrets and the variable** (laptop, PowerShell, in the repo folder; `gh` asks nothing and prints no values):
+```powershell
+gh secret set VM_HOST --body "<IP>"
+gh secret set VM_USER --body "ubuntu"
+gh secret set VM_SSH_KNOWN_HOSTS --body "<the line from step 3>"
+Get-Content -Raw $env:USERPROFILE\.ssh\flashsale-deploy | gh secret set VM_SSH_KEY
+gh variable set DOMAIN --body "<DOMAIN>"
+gh secret list
+```
+Or in the browser: repo → Settings → Secrets and variables → Actions (Secrets tab, Variables tab).
+
+| Name | Kind | What |
+|---|---|---|
+| `VM_HOST` | secret | The VM's public IP (the host key in `VM_SSH_KNOWN_HOSTS` is stored for this exact string) |
+| `VM_USER` | secret | `ubuntu` |
+| `VM_SSH_KEY` | secret | The PRIVATE key from step 1 (whole file, BEGIN/END lines included) |
+| `VM_SSH_KNOWN_HOSTS` | secret | `<IP> ssh-ed25519 AAAA...` from step 3 |
+| `DOMAIN` | variable | Not secret: it's in the certificate and DNS. Used for the smoke test and the deployment URL |
+| `GITHUB_TOKEN` | automatic | Created by GitHub per run; the publish job uses it to push to GHCR. Nothing to create |
+
+**5. After the first merge: one manual pull, and make the 5 packages public.** The first `deploy` job fails, for
+two one-time reasons:
+- `bash: .../deploy.sh: No such file or directory`: the VM clone doesn't contain `deploy.sh` yet. The CI key can only
+  run `deploy.sh` from the clone, so it can't bring the clone up to date itself. Once, on the VM:
+  `git -C /opt/flashsale/src pull --ff-only`. From then on, `deploy.sh` checks out every new commit itself.
+- `unauthorized` / `denied` at `docker compose pull`: GitHub creates packages as private. For each package: your
+  GitHub profile → Packages → `flashsale/<service>` → Package settings → Change visibility → Public.
+
+Then, in Actions, open the failed run → **Re-run failed jobs**.
+
+**6. Protect `main`** (after the checks have run once on a PR, so GitHub knows their names): repo → Settings →
+Rules → Rulesets → New branch ruleset:
+- target: the default branch
+- turn on "Require a pull request before merging" and "Block force pushes"
+- under "Require status checks to pass", add `test (mvn verify)` and `stack (8 containers + e2e)`
+
+### Everyday use
+| What | How |
+|---|---|
+| Deploy | Merge a PR into `main`. Actions → Deploy shows ci → publish (×5) → deploy, and the deployment appears under the repo's "Environments: production" |
+| Redeploy the current `main` | Actions → Deploy → Run workflow |
+| Which commit runs | On the VM: `grep IMAGE_TAG /opt/flashsale/.env`, or `git -C /opt/flashsale/src log -1 --oneline` |
+| Roll back to the deploy before | `bash /opt/flashsale/src/scripts/vm/rollback.sh` (images still on the VM: no pull needed) |
+| Roll back to a given commit | `bash /opt/flashsale/src/scripts/vm/rollback.sh <sha>` (a short sha is fine) |
+| Deploy without GitHub (Actions or GHCR down) | `bash /opt/flashsale/src/scripts/vm/manual-deploy.sh` (builds on the VM, as in step 2.8) |
+
+After a rollback, `main` still holds the bad commit, and the next push deploys again. Fix forward with a PR
+(`git revert` of the bad commit is the quickest).
+
+Rollback and DB changes: Flyway migrations only go forward. Old code must work with the new schema, so add
+columns and tables, and don't rename or drop them in the same release as the code that stops using them.
+
+### Troubleshooting CI/CD
+| Symptom | Likely cause → fix |
+|---|---|
+| deploy: `Host key verification failed` | `VM_SSH_KNOWN_HOSTS` doesn't match: redo step 3 (and step 4). The VM's host key changes only if the VM is rebuilt |
+| deploy: `Permission denied (publickey)` | The `.pub` line isn't in `~/.ssh/authorized_keys`, or `VM_SSH_KEY` isn't the matching private key |
+| deploy: `Load key ... invalid format` | `VM_SSH_KEY` is incomplete (copy the whole file including the BEGIN/END lines) |
+| deploy: `connect ... timed out` | VM stopped, wrong `VM_HOST`, or port 22 closed in the security list |
+| deploy: `unauthorized` / `denied` at pull | Packages still private: step 5 |
+| deploy: `not healthy after 300 s` | The new version doesn't start: the job log shows the diagnostics. Roll back, then fix forward |
+| smoke test fails, deploy step was green | The stack is healthy but not reachable from outside: Nginx (`systemctl status nginx`), certificate, DNS |
+| `stack` job fails, `test` is green | A runtime-only problem: the job log has `docker compose logs` of every container |
+| You can log in with the CI key and get a shell | The `restrict,command=...` prefix is missing in `authorized_keys`: fix it at once |
+
 ## What comes next
-- **Day 3 (3.2):** GitHub Actions builds the multi-arch images and deploys them, so the VM no longer compiles.
+- **Day 3 (3.3):** a k6 smoke test (`loadtest/smoke.js`) against the live URL.
