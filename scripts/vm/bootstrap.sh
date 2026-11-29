@@ -8,6 +8,7 @@
 #   sudo bash bootstrap.sh firewall               open 80/443 in the VM's own iptables (and keep it after reboot)
 #   sudo bash bootstrap.sh nginx <domain>         Nginx with a placeholder page for <domain>
 #   sudo bash bootstrap.sh https <domain> [email] Let's Encrypt certificate + HTTP->HTTPS redirect + auto renewal
+#                                                 (email optional: account contact only, no expiry mails since 2025)
 #   sudo bash bootstrap.sh app                    /opt/flashsale, clone of the repo, empty .env (chmod 600)
 #   sudo bash bootstrap.sh check [domain]         OK / FAIL for every part
 #

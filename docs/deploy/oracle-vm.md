@@ -124,13 +124,14 @@ Check: browse to `http://<DOMAIN>`: you see "Flash-sale platform". If not, see T
 
 ## 7. `https <DOMAIN> [email]`: Let's Encrypt certificate
 ```bash
-sudo bash ~/bootstrap.sh https <DOMAIN> you@example.com     # or without the email
+sudo bash ~/bootstrap.sh https <DOMAIN>                     # recommended: no email
+sudo bash ~/bootstrap.sh https <DOMAIN> you@example.com     # optional: with an account email
 ```
 | What | Why |
 |---|---|
 | DNS check (`getent ahostsv4 <DOMAIN>`) | Prints the IP the domain points to. It must be `<IP>`, or Let's Encrypt can't reach you |
 | `apt-get install certbot python3-certbot-nginx` | The official Let's Encrypt client and its Nginx plugin |
-| `certbot --nginx -d <DOMAIN> --non-interactive --agree-tos --redirect -m <email>` | Proves you control the domain (Let's Encrypt fetches a token over port 80), gets a free 90-day certificate, adds the HTTPS server to the Nginx site, and redirects HTTP → HTTPS. The email is only used for expiry warnings; without it the script uses `--register-unsafely-without-email` |
+| `certbot --nginx -d <DOMAIN> --non-interactive --agree-tos --redirect -m <email>` | Proves you control the domain (Let's Encrypt fetches a token over port 80), gets a free 90-day certificate, adds the HTTPS server to the Nginx site, and redirects HTTP → HTTPS. The email is optional: it's only the contact for your Let's Encrypt account (never in the certificate, not public). Let's Encrypt stopped sending expiry-warning emails in 2025, so renewal is what keeps you safe (next row). Without an email the script passes `--register-unsafely-without-email`, which only means "no recovery contact"; the certificate is the same |
 | `certbot renew --dry-run` + the `certbot.timer` | Renewal runs twice a day and renews ~30 days before expiry. The dry run proves it will work |
 
 Let's Encrypt limits repeated requests (5 certificates for the same name per week). If this part fails, fix the
