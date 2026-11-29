@@ -132,6 +132,22 @@ Secrets are generated on the VM into `/opt/flashsale/.env` and `/opt/flashsale/k
 [decision 009](docs/decisions/009-vm-deployment.md) and [decision 011](docs/decisions/011-docker-images.md)
 (memory budget table).
 
+## Smoke test of the live system (k6)
+
+One user goes through the whole flow once:
+1. register and log in
+2. find a product with stock
+3. order with an `Idempotency-Key`, then send the same request again (it must return the same order)
+4. wait until payment has decided
+
+```powershell
+k6 run -e BASE_URL=https://<your-domain> loadtest/smoke.js
+```
+- Every check must pass, otherwise k6 exits with code 99. CONFIRMED and FAILED both count (the mock provider
+  declines ~10 %).
+- Each run leaves 1 user and 1 order. If no product has stock, run `scripts/vm/e2e-flow.sh` on the VM.
+- Design and the first measured run: [decision 013](docs/decisions/013-smoke-test.md).
+
 ## Run locally
 
 Requirements: JDK 21, Docker. Maven isn't needed (the `./mvnw` wrapper downloads it).
