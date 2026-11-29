@@ -1,0 +1,62 @@
+# CI (step 3.2): every pull request, and the first stage of deploy.yml on main (workflow_call).
+# Design and alternatives: docs/decisions/012-ci-cd.md.
+name: CI
+
+on:
+  pull_request:
+  workflow_call:
+
+# Read the code, nothing else. Jobs that need more ask for it themselves.
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: test (mvn verify)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      # All modules, unit tests (surefire) + Testcontainers ITs (failsafe). Docker is preinstalled on the runner.
+      - name: Build and test
+        # -fae (fail at end): a failing module doesn't skip the others, so one run shows every failure.
+        run: ./mvnw -B -ntp -fae verify
+      - name: Keep the test reports when something failed
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-reports
+          path: |
+            **/target/surefire-reports/
+            **/target/failsafe-reports/
+          retention-days: 7
+
+  stack:
+    name: stack (8 containers + e2e)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    # scripts/ci/stack.sh keeps its throwaway .env and keys in $RUNNER_TEMP/flashsale-stack.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Builds the 5 runtime images and starts the whole deploy/compose.yml: catches what tests on a full JDK can't
+      # (e.g. a JDK module missing in the JRE image, step 2.8) and a broken compose file.
+      - name: Start the stack
+        run: bash scripts/ci/stack.sh up
+      - name: End-to-end flow (register, login, order, payment decision, stock)
+        env:
+          ENV_FILE: ${{ runner.temp }}/flashsale-stack/.env
+          COMPOSE_FILE: deploy/compose.yml
+        run: bash scripts/vm/e2e-flow.sh
+      - name: Every Kafka consumer group has partitions
+        run: bash scripts/ci/stack.sh kafka-check
+      - name: Container status and logs
+        if: failure()
+        run: bash scripts/ci/stack.sh logs
+      - name: Tear down
+        if: always()
+        run: bash scripts/ci/stack.sh down

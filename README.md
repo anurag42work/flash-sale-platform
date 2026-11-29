@@ -105,10 +105,21 @@ The full stack runs on an Oracle Cloud Always Free ARM VM (Ubuntu 24.04, 2 OCPU 
 [docs/deploy/oracle-vm.md](docs/deploy/oracle-vm.md) with `scripts/vm/bootstrap.sh` (system, SSH hardening, Docker, firewall,
 Nginx + Let's Encrypt, app folder, checks).
 
-Deploying (on the VM, as `ubuntu`):
+**CI/CD (GitHub Actions).**
+- Every pull request runs `.github/workflows/ci.yml`:
+  - `test`: `./mvnw verify`, all modules, Testcontainers
+  - `stack`: all 8 containers on the runner + the end-to-end flow
+- Every push to `main` runs `deploy.yml`: CI → multi-arch images to
+  `ghcr.io/<owner>/flashsale/<service>:<git-sha>` → SSH to the VM with a key that can only run
+  `scripts/vm/deploy.sh <sha>` → smoke test over HTTPS.
+- Setup and rollback: [runbook section 12](docs/deploy/oracle-vm.md); design:
+  [decision 012](docs/decisions/012-ci-cd.md).
+
+On the VM, as `ubuntu`:
 ```bash
-bash /opt/flashsale/src/scripts/vm/manual-deploy.sh   # pull, build the 5 images one by one, start, wait until healthy
+bash /opt/flashsale/src/scripts/vm/rollback.sh        # back to the previous deploy (or: rollback.sh <sha>)
 bash /opt/flashsale/src/scripts/vm/e2e-flow.sh        # register, login, order, wait for the payment decision
+bash /opt/flashsale/src/scripts/vm/manual-deploy.sh   # fallback without GitHub: build on the VM, start, wait
 ```
 `deploy/compose.yml` runs Postgres, Redis, Kafka and the 5 services with a memory and CPU limit each. Only the
 gateway is published, on the VM's `127.0.0.1:8080`, and Nginx proxies `https://<domain>/api/` to it

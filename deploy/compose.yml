@@ -1,8 +1,12 @@
 # The whole platform on ONE host: the Oracle Cloud VM (step 2.8). Not for the 8 GB laptop (use compose.infra.yml
 # plus scripts/run-local.sh there).
 #
-#   scripts/vm/manual-deploy.sh          # on the VM: pull, build images one by one, start, wait until healthy
+#   scripts/vm/deploy.sh <git-sha>       # on the VM (GitHub Actions runs it, step 3.2): pull images from GHCR, start
+#   scripts/vm/manual-deploy.sh          # fallback: build the images on the VM, start, wait until healthy
 #   docker compose -f deploy/compose.yml --env-file /opt/flashsale/.env ps
+#
+# Images: ${IMAGE_PREFIX}/<service>:${IMAGE_TAG}. deploy.sh sets them in .env (ghcr.io/<owner>/flashsale, the git sha).
+# Unset (laptop, CI stack job, manual-deploy.sh): flashsale/<service>:local, built from `build:`.
 #
 # Secrets come from /opt/flashsale/.env (created by manual-deploy.sh, chmod 600, never in git). `${VAR:?}` makes
 # compose refuse to start when one is missing. Nothing is published except the gateway, on 127.0.0.1 only:
@@ -101,7 +105,7 @@ services:
   auth-service:
     <<: *service
     build: { context: .., dockerfile: deploy/Dockerfile, args: { SERVICE: auth-service, PORT: 8081 } }
-    image: flashsale/auth-service:local
+    image: ${IMAGE_PREFIX:-flashsale}/auth-service:${IMAGE_TAG:-local}
     mem_limit: 512m
     # Same uid/gid as the owner of /opt/flashsale/keys (written to .env by manual-deploy.sh), so the app can read
     # the private key that only that user may read (chmod 600).
@@ -120,7 +124,7 @@ services:
   catalog-service:
     <<: *service
     build: { context: .., dockerfile: deploy/Dockerfile, args: { SERVICE: catalog-service, PORT: 8082 } }
-    image: flashsale/catalog-service:local
+    image: ${IMAGE_PREFIX:-flashsale}/catalog-service:${IMAGE_TAG:-local}
     mem_limit: 640m
     environment:
       <<: *service-env
@@ -134,7 +138,7 @@ services:
   order-service:
     <<: *service
     build: { context: .., dockerfile: deploy/Dockerfile, args: { SERVICE: order-service, PORT: 8083 } }
-    image: flashsale/order-service:local
+    image: ${IMAGE_PREFIX:-flashsale}/order-service:${IMAGE_TAG:-local}
     mem_limit: 640m
     environment:
       <<: *service-env
@@ -150,7 +154,7 @@ services:
   payment-service:
     <<: *service
     build: { context: .., dockerfile: deploy/Dockerfile, args: { SERVICE: payment-service, PORT: 8084 } }
-    image: flashsale/payment-service:local
+    image: ${IMAGE_PREFIX:-flashsale}/payment-service:${IMAGE_TAG:-local}
     mem_limit: 512m
     environment:
       <<: *service-env
@@ -168,7 +172,7 @@ services:
   gateway-service:
     <<: *service
     build: { context: .., dockerfile: deploy/Dockerfile, args: { SERVICE: gateway-service, PORT: 8080 } }
-    image: flashsale/gateway-service:local
+    image: ${IMAGE_PREFIX:-flashsale}/gateway-service:${IMAGE_TAG:-local}
     mem_limit: 512m
     environment:
       <<: *service-env
