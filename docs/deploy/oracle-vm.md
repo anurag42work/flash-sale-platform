@@ -349,15 +349,17 @@ Or in the browser: repo → Settings → Secrets and variables → Actions (Secr
 | `DOMAIN` | variable | Not secret: it's in the certificate and DNS. Used for the smoke test and the deployment URL |
 | `GITHUB_TOKEN` | automatic | Created by GitHub per run; the publish job uses it to push to GHCR. Nothing to create |
 
-**5. After the first merge: one manual pull, and make the 5 packages public.** The first `deploy` job fails, for
-two one-time reasons:
-- `bash: .../deploy.sh: No such file or directory`: the VM clone doesn't contain `deploy.sh` yet. The CI key can only
-  run `deploy.sh` from the clone, so it can't bring the clone up to date itself. Once, on the VM:
-  `git -C /opt/flashsale/src pull --ff-only`. From then on, `deploy.sh` checks out every new commit itself.
-- `unauthorized` / `denied` at `docker compose pull`: GitHub creates packages as private. For each package: your
-  GitHub profile → Packages → `flashsale/<service>` → Package settings → Change visibility → Public.
+**5. Right after the first merge (before its `deploy` job starts, ~8 min): one manual pull on the VM.**
+The VM clone doesn't contain `deploy.sh` yet. The CI key can only run `deploy.sh` from the clone, so it can't
+update the clone itself. Once, on the VM:
+`git -C /opt/flashsale/src pull --ff-only`. From then on, `deploy.sh` checks out every new commit itself. If you're
+too late, the job fails with `bash: .../deploy.sh: No such file or directory`: pull, then open the failed run in
+Actions → **Re-run failed jobs**.
 
-Then, in Actions, open the failed run → **Re-run failed jobs**.
+Package visibility needs nothing. Packages pushed by Actions with `GITHUB_TOKEN` and linked to the repo (the
+`org.opencontainers.image.source` label) inherit the repo's visibility: public here, so the VM pulls without a login.
+This was confirmed on the first deploy (2026-11-29). Check: github.com/anurag42work?tab=packages shows the 5
+`flashsale/<service>` packages as Public.
 
 **6. Protect `main`** (after the checks have run once on a PR, so GitHub knows their names): repo → Settings →
 Rules → Rulesets → New branch ruleset:
@@ -388,7 +390,7 @@ columns and tables, and don't rename or drop them in the same release as the cod
 | deploy: `Permission denied (publickey)` | The `.pub` line isn't in `~/.ssh/authorized_keys`, or `VM_SSH_KEY` isn't the matching private key |
 | deploy: `Load key ... invalid format` | `VM_SSH_KEY` is incomplete (copy the whole file including the BEGIN/END lines) |
 | deploy: `connect ... timed out` | VM stopped, wrong `VM_HOST`, or port 22 closed in the security list |
-| deploy: `unauthorized` / `denied` at pull | Packages still private: step 5 |
+| deploy: `unauthorized` / `denied` at pull | A package isn't public, or isn't linked to the repo. Package page → Package settings → Change visibility → Public |
 | deploy: `not healthy after 300 s` | The new version doesn't start: the job log shows the diagnostics. Roll back, then fix forward |
 | smoke test fails, deploy step was green | The stack is healthy but not reachable from outside: Nginx (`systemctl status nginx`), certificate, DNS |
 | `stack` job fails, `test` is green | A runtime-only problem: the job log has `docker compose logs` of every container |
