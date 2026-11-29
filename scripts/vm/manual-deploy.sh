@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Deploys the whole platform on the Oracle VM by hand (step 2.8; GitHub Actions takes over on Day 3).
+# Deploys the whole platform on the Oracle VM by hand, building the images ON the VM (step 2.8). Since step 3.2
+# GitHub Actions deploys registry images with deploy.sh; this script stays as the fallback (and creates the
+# first-time secrets).
 # Run as the ubuntu user (no sudo), after scripts/vm/bootstrap.sh:
 #
 #   bash /opt/flashsale/src/scripts/vm/manual-deploy.sh          # pull, build all images, start, wait
@@ -17,8 +19,12 @@ COMPOSE_FILE=$SRC/deploy/compose.yml
 # Built one after the other (2 cores, and every build runs Maven): parallel builds would just fight for CPU/RAM.
 SERVICES=(auth-service catalog-service order-service payment-service gateway-service)
 
-log() { printf '\n==> %s\n' "$*"; }
-die() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
+# Local builds are always flashsale/<service>:local, even when .env holds the registry values of the last CI deploy
+# (deploy.sh). Shell variables win over --env-file values in compose.
+export IMAGE_PREFIX=flashsale IMAGE_TAG=local
+
+# shellcheck source=scripts/vm/lib.sh
+. "$(dirname "$0")/lib.sh"
 compose() { docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "$@"; }
 
 [ "$(id -u)" -ne 0 ] || die "run as ubuntu, not with sudo (docker works without sudo after bootstrap.sh docker)"
@@ -27,6 +33,8 @@ docker info >/dev/null 2>&1 || die "docker is not usable: did you log out and in
 
 if [ "${1:-}" != "--no-pull" ]; then
   log "Updating the code (fast-forward only)"
+  # deploy.sh leaves the clone on a detached commit: go back to main first.
+  git -C "$SRC" switch --quiet main
   git -C "$SRC" pull --ff-only
 fi
 log "Deploying commit $(git -C "$SRC" log -1 --format='%h %s')"
@@ -80,29 +88,7 @@ echo "  all images built in $(( $(date +%s) - total_start )) s"
 log "Starting (containers whose image or config changed are recreated, the others keep running)"
 compose up -d --remove-orphans
 
-log "Waiting until every container is healthy (up to 5 minutes)"
-deadline=$(( $(date +%s) + 300 ))
-while :; do
-  unhealthy=$(compose ps --format '{{.Service}} {{.Health}}' \
-    | awk '$2 != "healthy" { printf "%s%s(%s)", sep, $1, ($2 == "" ? "no health" : $2); sep = " " }')
-  [ -z "$unhealthy" ] && break
-  if [ "$(date +%s)" -ge "$deadline" ]; then
-    compose ps
-    for entry in $unhealthy; do
-      service=${entry%%(*}
-      container=$(compose ps -q "$service")
-      log "$service: $(docker inspect "$container" \
-        --format 'restarts={{.RestartCount}} last exit code={{.State.ExitCode}} OOM-killed={{.State.OOMKilled}}')"
-      echo "  (restarts > 0 = it crashes and Docker restarts it; OOM-killed=true or exit 137 = mem_limit too small)"
-      echo "  last log lines (stack-trace lines left out):"
-      compose logs --no-log-prefix --tail=200 "$service" | grep -v '^[[:space:]]*at ' | tail -25 | sed 's/^/    /'
-    done
-    die "not healthy after 5 minutes: $unhealthy"
-  fi
-  echo "  waiting for: $unhealthy"
-  sleep 10
-done
-echo "  all healthy"
+wait_healthy 300
 
 log "Removing dangling images from earlier builds (keeps the disk from filling up)"
 docker image prune -f >/dev/null

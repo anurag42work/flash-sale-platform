@@ -11,8 +11,9 @@ set -euo pipefail
 
 BASE_URL=${BASE_URL:-http://127.0.0.1:8080}
 APP_DIR=/opt/flashsale
-ENV_FILE=$APP_DIR/.env
-COMPOSE_FILE=$APP_DIR/src/deploy/compose.yml
+# CI (scripts/ci/stack.sh) points these at its throwaway stack.
+ENV_FILE=${ENV_FILE:-$APP_DIR/.env}
+COMPOSE_FILE=${COMPOSE_FILE:-$APP_DIR/src/deploy/compose.yml}
 ADMIN_EMAIL=e2e-admin@example.com
 
 BODY=$(mktemp)
