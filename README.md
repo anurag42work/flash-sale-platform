@@ -149,6 +149,9 @@ Secrets are generated on the VM into `/opt/flashsale/.env` and `/opt/flashsale/k
 
 Setup on the VM: [runbook section 13](docs/deploy/oracle-vm.md). Design: [decision 014](docs/decisions/014-metrics.md).
 
+![The 5 provisioned dashboards in the folder "Flash sale"](docs/img/grafana-dashboards.png)
+![Dashboard 2 on the VM: heap vs max, non-heap, GC, CPU, threads, Hikari pool per service](docs/img/grafana-jvm-hikari.png)
+
 **Tracing and logs (step 4.2).** One order is one trace from the gateway to payment and back, also across the
 transactional outbox: the outbox row stores the trace (`traceparent` + baggage) and the relay continues it, so Kafka
 carries it on. The gateway starts every trace, ignores trace headers sent by clients and sets the baggage
@@ -157,6 +160,8 @@ carries it on. The gateway starts every trace, ignores trace headers sent by cli
 viewed in Grafana (Explore → Zipkin). CI checks that the e2e order is one trace with spans of all 4 services.
 How to find one slow order starting from a log line: [runbook section 14](docs/deploy/oracle-vm.md). Design:
 [decision 015](docs/decisions/015-tracing-logs.md).
+
+![One order as one trace in Grafana: gateway, order, catalog, outbox, Kafka, payment, back to order (16 spans)](docs/img/trace-waterfall.png)
 
 ## Smoke test of the live system (k6)
 

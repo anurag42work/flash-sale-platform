@@ -466,6 +466,13 @@ free -h
 Design and alternatives: [decision 015](../decisions/015-tracing-logs.md). Nothing to set up by hand: the deploy starts
 Zipkin (`compose.obs.yml`, 127.0.0.1:9411) and the services send their spans to it. The service logs are JSON lines.
 
+**Once after the step 4.2 deploy (and after any change in `deploy/grafana/provisioning/datasources/`):** restart
+Grafana. The deploy doesn't recreate it (its compose definition didn't change, only a file in a mounted folder), and
+Grafana reads datasource files only at startup. Dashboards are re-read while it runs.
+```bash
+dc restart grafana     # ~1 min; then Explore lists Zipkin
+```
+
 | What | How |
 |---|---|
 | Look at a trace | Grafana → Explore → datasource **Zipkin** → query type *TraceID* → paste the trace id. Or *Search*: service, min duration |
@@ -483,16 +490,22 @@ dc logs --no-log-prefix | grep '<TRACE_ID>'          # every log line of this or
 ```
 Then open the trace id in Grafana (Explore → Zipkin → TraceID). The waterfall shows where the time went:
 
-| Span | Service | Long means |
+| Span (as in the trace, 2026-11-30) | Service | Long means |
 |---|---|---|
-| `http post /api/orders` | gateway, order | the request itself (catalog reserve, DB) |
-| `http post` (client) → `/internal/inventory/{id}/reserve` | order → catalog | stock reservation |
-| gap before `outbox publish` | order | the event waited in the outbox (relay polls every 500 ms; Kafka slow or down) |
-| `order.created receive` | payment | Kafka consumer |
+| `http post` → `security filterchain before` / `secured request` | gateway | the whole request seen from outside; JWT check is in `security filterchain before` |
+| `http post` (child of `secured request`) | gateway → order | the routed call to order-service |
+| `http post /api/orders` | order | the request in order-service (catalog reserve, DB transaction) |
+| `http post` → `http post /internal/inventory/{productid}/reserve` | order → catalog | stock reservation (client span in order, server span in catalog) |
+| gap between the end of the request and `outbox publish` | order | the event waited in the outbox (relay polls every 500 ms; Kafka slow or down) |
+| `outbox publish` → `order.created send` | order | relay publishing to Kafka (waits for the ack) |
+| `order.created receive` | payment | Kafka consumer, contains the charge |
 | `payment.provider.charge` | payment | the (mock) provider: latency, retries, timeouts (incident 005) |
-| `payment.completed receive` | order | the saga step |
+| `outbox publish` → `payment.completed send` | payment | payment's relay |
+| `payment.completed receive` | order | the saga step (order CONFIRMED / FAILED) |
 
-Span names are what Spring sets (HTTP: method + route, Kafka: topic + send/receive); check them in your first trace.
+The first order after the deploy (cold JVMs, one request) looked like this: 16 spans, request 650 ms (catalog reserve
+242 ms of it), `outbox publish` ~0.35 s after the request ended, order CONFIRMED at 1.84 s
+([screenshot](../img/trace-waterfall.png)). One request, not a benchmark: numbers under load come from step 4.3.
 
 Starting from Zipkin instead: Search → service `payment-service`, min duration `1s` → open a trace → its trace id →
 `dc logs --no-log-prefix | grep <TRACE_ID>`.
@@ -500,6 +513,7 @@ Starting from Zipkin instead: Search → service `payment-service`, min duration
 ### Troubleshooting
 | Symptom | Likely cause → fix |
 |---|---|
+| Zipkin missing from the datasource list in Explore | Grafana not restarted since the datasource file came: `dc restart grafana` (seen 2026-11-30) |
 | Grafana Explore: "Zipkin: connection refused" | Zipkin not running: `dc ps zipkin`, `dc logs zipkin` (OOM → `Terminating due to java.lang.OutOfMemoryError`, Docker restarts it) |
 | A trace is missing | Sampled out (`TRACING_SAMPLING_PROBABILITY` < 1), older than the newest 50 000 spans, or Zipkin restarted (in-memory) |
 | An order is split into 2 traces | The trace was lost at a thread hop or the outbox: CI `obs-check` catches this; look at `outbox.trace_headers` of the row |
