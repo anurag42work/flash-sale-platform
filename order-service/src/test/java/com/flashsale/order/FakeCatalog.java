@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -26,6 +27,8 @@ final class FakeCatalog {
     private final Map<Long, Integer> stock = new ConcurrentHashMap<>();
     private final Map<Long, BigDecimal> prices = new ConcurrentHashMap<>();
     private volatile long delayMillis;
+    /** +1 on every reset(): a slow request from an earlier test must not change the next test's stock. */
+    private final AtomicLong generation = new AtomicLong();
 
     FakeCatalog() {
         try {
@@ -57,14 +60,21 @@ final class FakeCatalog {
     }
 
     void reset() {
+        generation.incrementAndGet();
         stock.clear();
         prices.clear();
         delayMillis = 0;
     }
 
     private void handle(HttpExchange exchange) throws IOException {
+        long startedIn = generation.get();
         if (delayMillis > 0) {
             sleep(delayMillis);
+        }
+        if (startedIn != generation.get()) {
+            // The client gave up long ago (read timeout) and the test that sent it has ended: touch nothing.
+            respond(exchange, 503, "{\"status\":503}");
+            return;
         }
         Matcher path = PATH.matcher(exchange.getRequestURI().getPath());
         Matcher quantity = QUANTITY.matcher(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
