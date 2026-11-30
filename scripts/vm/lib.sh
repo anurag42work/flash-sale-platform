@@ -1,8 +1,22 @@
 #!/usr/bin/env bash
 # Shared by manual-deploy.sh, deploy.sh and scripts/ci/stack.sh (step 3.2). Source it, don't run it.
-# The caller defines compose() (docker compose with its -f and --env-file).
+# The caller defines compose(), usually: compose() { compose_with "$SRC" --env-file "$ENV_FILE" "$@"; }
 
 log() { printf '\n==> %s\n' "$*"; }
+
+# docker compose with the compose files of the commit checked out in <repo root>: the app stack, plus
+# observability (Prometheus, Grafana: step 4.1) when that commit has it. Decided on every call, because deploy.sh
+# checks out another commit first: a rollback to a commit from before step 4.1 must not ask for a missing file
+# (and --remove-orphans then stops Prometheus/Grafana, which that commit didn't have).
+compose_with() { # <repo root> <docker compose arguments...>
+  local root=$1
+  shift
+  local files=(-f "$root/deploy/compose.yml")
+  if [ -f "$root/deploy/compose.obs.yml" ]; then
+    files+=(-f "$root/deploy/compose.obs.yml")
+  fi
+  docker compose "${files[@]}" "$@"
+}
 die() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
 
 # Wait until every container of the project is healthy. On timeout, print why for each unhealthy one

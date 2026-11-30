@@ -8,6 +8,8 @@ import com.flashsale.order.order.OrderDtos.CreateOrderRequest;
 import com.flashsale.order.order.OrderDtos.OrderLine;
 import com.flashsale.order.order.OrderDtos.OrderResponse;
 import com.flashsale.order.outbox.OutboxWriter;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
@@ -30,14 +32,20 @@ public class OrderService {
     private final OutboxWriter outbox;
     private final TransactionTemplate tx;
     private final Clock clock;
+    private final Counter ordersPlaced;
 
     public OrderService(OrderRepository orders, CatalogClient catalog, OutboxWriter outbox, TransactionTemplate tx,
-            Clock clock) {
+            Clock clock, MeterRegistry meters) {
         this.orders = orders;
         this.catalog = catalog;
         this.outbox = outbox;
         this.tx = tx;
         this.clock = clock;
+        // Prometheus name: orders_placed_total. Not "orders.created": the Prometheus client drops a trailing
+        // _created (an OpenMetrics reserved suffix) and would export orders_total. A replay never reaches here.
+        this.ordersPlaced = Counter.builder("orders.placed")
+                .description("Orders saved as PENDING (counted after the transaction committed)")
+                .register(meters);
     }
 
     /**
@@ -75,6 +83,7 @@ public class OrderService {
             releaseAll(reserved);
             throw e;
         }
+        ordersPlaced.increment(); // after the commit: a rolled-back order is never counted
         return OrderResponse.from(saved);
     }
 

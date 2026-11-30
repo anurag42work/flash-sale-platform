@@ -2,6 +2,8 @@ package com.flashsale.order.idempotency;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -39,11 +41,16 @@ public class IdempotencyService {
     private final JdbcClient jdbc;
     private final ObjectMapper json;
     private final Clock clock;
+    private final Counter replays;
 
-    public IdempotencyService(JdbcClient jdbc, ObjectMapper json, Clock clock) {
+    public IdempotencyService(JdbcClient jdbc, ObjectMapper json, Clock clock, MeterRegistry meters) {
         this.jdbc = jdbc;
         this.json = json;
         this.clock = clock;
+        // Prometheus name: idempotency_replays_total. A rising rate means clients retry a lot (timeouts?).
+        this.replays = Counter.builder("idempotency.replays")
+                .description("Retries answered with the stored response instead of running the action again")
+                .register(meters);
     }
 
     public record Result<T>(int status, T body, boolean replayed) {
@@ -107,6 +114,7 @@ public class IdempotencyService {
         if (!"COMPLETED".equals(row.status())) {
             throw new IdempotencyKeyInProgressException();
         }
+        replays.increment(); // only real replays: 409 (in progress) and 422 (other body) are not counted
         return new Result<>(row.responseStatus(), fromJson(row.responseBody(), responseType), true);
     }
 

@@ -15,7 +15,7 @@ APP_DIR=/opt/flashsale
 SRC=$APP_DIR/src
 ENV_FILE=$APP_DIR/.env
 KEYS_DIR=$APP_DIR/keys
-COMPOSE_FILE=$SRC/deploy/compose.yml
+
 # Built one after the other (2 cores, and every build runs Maven): parallel builds would just fight for CPU/RAM.
 SERVICES=(auth-service catalog-service order-service payment-service gateway-service)
 
@@ -25,7 +25,7 @@ export IMAGE_PREFIX=flashsale IMAGE_TAG=local
 
 # shellcheck source=scripts/vm/lib.sh
 . "$(dirname "$0")/lib.sh"
-compose() { docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "$@"; }
+compose() { compose_with "$SRC" --env-file "$ENV_FILE" "$@"; }
 
 [ "$(id -u)" -ne 0 ] || die "run as ubuntu, not with sudo (docker works without sudo after bootstrap.sh docker)"
 [ -d "$SRC/.git" ] || die "$SRC is missing: run 'sudo bash bootstrap.sh app' first"
@@ -51,7 +51,9 @@ add_if_missing() { # <name> <value>
     echo "  added $1"
   fi
 }
-for name in POSTGRES_PASSWORD AUTH_DB_PASSWORD CATALOG_DB_PASSWORD ORDER_DB_PASSWORD PAYMENT_DB_PASSWORD; do
+# GRAFANA_ADMIN_PASSWORD: Grafana's admin login (step 4.1). Read it with: grep GRAFANA_ADMIN_PASSWORD .env
+for name in POSTGRES_PASSWORD AUTH_DB_PASSWORD CATALOG_DB_PASSWORD ORDER_DB_PASSWORD PAYMENT_DB_PASSWORD \
+    GRAFANA_ADMIN_PASSWORD; do
   add_if_missing "$name" "$(openssl rand -hex 24)" # 48 hex chars: no quoting problems in .env or JDBC
 done
 # auth-service runs with your uid/gid so it can read the private key below (chmod 600).
@@ -72,7 +74,7 @@ else
   echo "  created a new RS256 key pair"
 fi
 
-compose config --quiet || die "deploy/compose.yml or $ENV_FILE is invalid (see the message above)"
+compose config --quiet || die "the compose files in $SRC/deploy or $ENV_FILE are invalid (see the message above; a missing GRAFANA_ADMIN_PASSWORD shows up here)"
 
 # --- build -------------------------------------------------------------------------------------------------------
 total_start=$(date +%s)
@@ -88,7 +90,7 @@ echo "  all images built in $(( $(date +%s) - total_start )) s"
 log "Starting (containers whose image or config changed are recreated, the others keep running)"
 compose up -d --remove-orphans
 
-wait_healthy 300
+wait_healthy 600
 
 log "Removing dangling images from earlier builds (keeps the disk from filling up)"
 docker image prune -f >/dev/null

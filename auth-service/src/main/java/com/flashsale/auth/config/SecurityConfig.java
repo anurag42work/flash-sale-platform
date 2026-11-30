@@ -29,6 +29,8 @@ public class SecurityConfig {
                         .permitAll()
                         .requestMatchers(HttpMethod.GET, "/.well-known/jwks.json", "/actuator/health/**", "/actuator/info")
                         .permitAll()
+                        // Scraped by Prometheus on the internal Docker network (this port is never published).
+                        .requestMatchers(HttpMethod.GET, "/actuator/prometheus").permitAll()
                         // Error responses are rendered on /error; without this they would turn into 403.
                         .requestMatchers("/error").permitAll()
                         // Everything else is closed by default.

@@ -227,14 +227,14 @@ curl.exe -s http://localhost:8080/api/products?size=3
 
 ### Check that nothing internal is exposed
 ```bash
-sudo ss -tlnp | grep -E ':(8080|8081|8082|8083|8084|5432|6379|9092)\b'
+sudo ss -tlnp | grep -E ':(8080|8081|8082|8083|8084|5432|6379|9092|9090|3000)\b'
 ```
-Expected: one line, `127.0.0.1:8080` (docker-proxy). Nothing on `0.0.0.0` or `*`.
+Expected: `127.0.0.1:8080` (gateway) and, from step 4.1, `127.0.0.1:9090` (Prometheus) and `127.0.0.1:3000` (Grafana), all docker-proxy. Nothing on `0.0.0.0` or `*`.
 
 ### Everyday commands
 ```bash
 cd /opt/flashsale/src
-alias dc='docker compose -f deploy/compose.yml --env-file /opt/flashsale/.env'
+alias dc='docker compose -f deploy/compose.yml -f deploy/compose.obs.yml --env-file /opt/flashsale/.env'   # + observability (step 4.1)
 dc ps                              # what runs, health
 dc logs -f --tail=100 order-service # follow one service's logs
 dc restart payment-service         # restart one service
@@ -391,10 +391,67 @@ columns and tables, and don't rename or drop them in the same release as the cod
 | deploy: `Load key ... invalid format` | `VM_SSH_KEY` is incomplete (copy the whole file including the BEGIN/END lines) |
 | deploy: `connect ... timed out` | VM stopped, wrong `VM_HOST`, or port 22 closed in the security list |
 | deploy: `unauthorized` / `denied` at pull | A package isn't public, or isn't linked to the repo. Package page → Package settings → Change visibility → Public |
-| deploy: `not healthy after 300 s` | The new version doesn't start: the job log shows the diagnostics. Roll back, then fix forward |
+| deploy: `not healthy after 600 s` (300 s before step 4.1) | The new version doesn't start: the job log shows the diagnostics. Roll back, then fix forward |
 | smoke test fails, deploy step was green | The stack is healthy but not reachable from outside: Nginx (`systemctl status nginx`), certificate, DNS |
 | `stack` job fails, `test` is green | A runtime-only problem: the job log has `docker compose logs` of every container |
 | You can log in with the CI key and get a shell | The `restrict,command=...` prefix is missing in `authorized_keys`: fix it at once |
+
+## 13. Observability: Prometheus + Grafana (step 4.1)
+Design and alternatives: [decision 014](../decisions/014-metrics.md). `deploy.sh` starts `deploy/compose.obs.yml`
+together with `deploy/compose.yml` (one project): Prometheus (127.0.0.1:9090) and Grafana (127.0.0.1:3000,
+`/grafana/` through Nginx).
+
+### One-time setup (in this order)
+**1. BEFORE merging the step 4.1 PR:** give Grafana its admin password on the VM, or that deploy stops at
+`compose config` ("required variable GRAFANA_ADMIN_PASSWORD is missing"; nothing is restarted):
+```bash
+grep -q '^GRAFANA_ADMIN_PASSWORD=' /opt/flashsale/.env || echo "GRAFANA_ADMIN_PASSWORD=$(openssl rand -hex 24)" >> /opt/flashsale/.env
+grep -q '^DOMAIN=' /opt/flashsale/.env || echo "DOMAIN=<DOMAIN>" >> /opt/flashsale/.env     # optional: Grafana's absolute links
+ls -l /opt/flashsale/.env                                                                    # still -rw------- (600)
+```
+**2. Merge** → the deploy starts 10 containers. Grafana's first start runs its database migrations (about 1-5 min,
+measured on the laptop); `deploy.sh` waits up to 600 s.
+
+**3. AFTER the deploy** (the clone now has the new `bootstrap.sh` and Nginx site):
+```bash
+sudo bash /opt/flashsale/src/scripts/vm/bootstrap.sh grafana            # prints user + password ONCE: save them
+sudo bash /opt/flashsale/src/scripts/vm/bootstrap.sh proxy <DOMAIN>     # installs the site with /grafana/
+sudo bash /opt/flashsale/src/scripts/vm/bootstrap.sh check <DOMAIN>     # + 2 grafana checks
+```
+| What | Why |
+|---|---|
+| `grafana` part: random password → SHA-512 crypt hash in `/etc/nginx/flashsale-grafana.htpasswd` (root:www-data 640) | Lock 1 in front of Grafana. Re-running it sets a new password |
+| `proxy` refuses to run without that file | The site references it; without it `/grafana/` would answer 500 |
+| `proxy` keeps the live site as `flashsale.previous` and puts it back if `nginx -t` fails | Re-running after a config change can't leave a broken site live |
+
+**4. Measure the memory** and write it into decision 011 section 6:
+```bash
+docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}'
+free -h
+```
+
+### Everyday use
+| What | How |
+|---|---|
+| Dashboards | `https://<DOMAIN>/grafana/` → basic-auth user from step 3 → Grafana `admin` / `grep GRAFANA_ADMIN_PASSWORD /opt/flashsale/.env` → folder "Flash sale" |
+| Prometheus UI (queries, targets, alerts) | Laptop: `ssh -L 9090:127.0.0.1:9090 ubuntu@<VM_IP>`, then http://localhost:9090 (Status → Targets, Alerts) |
+| Is everything scraped? | Prometheus → Status → Targets: 5 services + prometheus, all UP. Or the "Services up" panel on dashboard 1 |
+| Firing alerts | Dashboard 1 "Firing alerts", or Prometheus → Alerts. Nothing is sent anywhere (no Alertmanager) |
+| Change a dashboard | Edit in Grafana → Export → Save to file → replace `deploy/grafana/dashboards/<n>.json` → PR. Grafana can't save over provisioned dashboards |
+| Change an alert rule | Edit `deploy/prometheus/rules/alerts.yml` + its test in `tests/alerts-test.yml` → PR (CI runs `promtool test rules`) |
+
+### Troubleshooting
+| Symptom | Likely cause → fix |
+|---|---|
+| deploy: `required variable GRAFANA_ADMIN_PASSWORD is missing` | Step 1 was skipped: add the line, then Actions → Deploy → Run workflow |
+| deploy: `not healthy after 600 s: grafana(...)` | First start still migrating, or OOM: the diagnostics show `OOM-killed=`; `dc logs grafana` |
+| `/grafana/` → 500 | The basic-auth file is missing: run the `grafana` part |
+| `/grafana/` → 502 | Grafana isn't running/healthy yet: `dc ps grafana`, `dc logs grafana` |
+| `/grafana/` → 404 (placeholder page) | The new Nginx site isn't installed yet: run the `proxy` part |
+| Target DOWN in Prometheus | That service is down or slow (> 5 s scrape timeout); alert ServiceDown fires after 1 min |
+| A panel says "No data" | Nothing happened yet (e.g. no failed orders), or the metric name changed: the CI `obs-check` lists panels without data |
+
+(`dc` = `docker compose -f /opt/flashsale/src/deploy/compose.yml -f /opt/flashsale/src/deploy/compose.obs.yml --env-file /opt/flashsale/.env`)
 
 ## What comes next
 - **Day 3 (3.3):** a k6 smoke test (`loadtest/smoke.js`) against the live URL.

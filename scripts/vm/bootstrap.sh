@@ -10,6 +10,7 @@
 #   sudo bash bootstrap.sh https <domain> [email] Let's Encrypt certificate + HTTP->HTTPS redirect + auto renewal
 #                                                 (email optional: account contact only, no expiry mails since 2025)
 #   sudo bash bootstrap.sh app                    /opt/flashsale, clone of the repo, empty .env (chmod 600)
+#   sudo bash bootstrap.sh grafana [user]         Nginx basic-auth user for /grafana/, random password shown once (4.1)
 #   sudo bash bootstrap.sh proxy <domain>         Nginx site from deploy/nginx/flashsale.conf: /api/ -> gateway (Day 3, step 3.1)
 #   sudo bash bootstrap.sh check [domain]         OK / FAIL for every part
 #
@@ -21,6 +22,7 @@ SWAP_SIZE=${SWAP_SIZE:-4G}
 APP_USER=${APP_USER:-ubuntu}
 APP_DIR=/opt/flashsale
 REPO_URL=${REPO_URL:-https://github.com/anurag42work/flash-sale-platform.git}
+GRAFANA_HTPASSWD=/etc/nginx/flashsale-grafana.htpasswd
 
 log() { printf '\n==> %s\n' "$*"; }
 die() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
@@ -247,6 +249,32 @@ part_https() {
 }
 
 # ---------------------------------------------------------------------------------------------------------------
+part_grafana() {
+  local user=${1:-flashsale}
+  [[ "$user" =~ ^[a-z][a-z0-9_-]{0,31}$ ]] || die "user name: lowercase letters, digits, - and _ (max 32)"
+  command -v openssl >/dev/null || die "openssl not found"
+  [ -d /etc/nginx ] || die "Nginx is not installed: run sudo bash $0 nginx <domain> first"
+
+  if [ -f "$GRAFANA_HTPASSWD" ]; then
+    log "$GRAFANA_HTPASSWD exists: replacing it (new password; the old one stops working)"
+  fi
+  # 24 random characters from 18 random bytes: far beyond any brute force over HTTPS.
+  local password hash
+  password=$(openssl rand -base64 18)
+  # SHA-512 crypt ($6$...), which Nginx checks with the system's crypt(). The password goes in on stdin, never as
+  # an argument (arguments are visible to every user in `ps`).
+  hash=$(printf '%s\n' "$password" | openssl passwd -6 -stdin)
+
+  # Only root writes it, only Nginx (www-data) reads it.
+  install -m 640 -o root -g www-data /dev/null "$GRAFANA_HTPASSWD"
+  printf '%s:%s\n' "$user" "$hash" > "$GRAFANA_HTPASSWD"
+
+  log "grafana: done. Nginx basic-auth login for https://<domain>/grafana/ (shown ONCE, store it in your password manager):"
+  printf '\n    user:     %s\n    password: %s\n\n' "$user" "$password"
+  echo "Then Grafana's own login: admin / GRAFANA_ADMIN_PASSWORD from $APP_DIR/.env."
+  echo "Next (once, or after a change to deploy/nginx/flashsale.conf): sudo bash $0 proxy <domain>"
+}
+
 part_proxy() {
   local domain=${1:-}
   [ -n "$domain" ] || die "usage: sudo bash $0 proxy <your-name>.duckdns.org"
@@ -256,18 +284,23 @@ part_proxy() {
   conf="$(cd "$(dirname "$0")/../.." && pwd)/deploy/nginx/flashsale.conf"
   [ -f "$conf" ] || die "$conf not found (run this script from the repo clone, e.g. $APP_DIR/src)"
 
+  # The site protects /grafana/ with this file (step 4.1); without it Nginx would answer 500 there.
+  [ -f "$GRAFANA_HTPASSWD" ] || die "$GRAFANA_HTPASSWD not found: run sudo bash $0 grafana first"
+
   local site=/etc/nginx/sites-available/flashsale
   if [ -f "$site" ] && ! grep -q flashsale_gateway "$site"; then
     log "Keeping the certbot-managed site as $site.before-proxy (to undo: copy it back, reload Nginx)"
     cp "$site" "$site.before-proxy"
   fi
+  # The site that is live now, to put back if the new one is invalid (also when re-running after a config change).
+  [ -f "$site" ] && cp "$site" "$site.previous"
 
-  log "Nginx site for $domain from deploy/nginx/flashsale.conf: /api/ and /actuator/health -> 127.0.0.1:8080"
+  log "Nginx site for $domain from deploy/nginx/flashsale.conf: /api/, /actuator/health -> 127.0.0.1:8080, /grafana/ -> 127.0.0.1:3000"
   sed "s/__DOMAIN__/$domain/g" "$conf" > "$site.new"
   mv "$site.new" "$site"
   ln -sf "$site" /etc/nginx/sites-enabled/flashsale
   if ! nginx -t; then
-    [ -f "$site.before-proxy" ] && cp "$site.before-proxy" "$site"
+    if [ -f "$site.previous" ]; then cp "$site.previous" "$site"; else rm -f "$site"; fi
     die "the new Nginx config is invalid: the previous one is back in place"
   fi
   systemctl reload nginx
@@ -338,6 +371,14 @@ part_check() {
     if grep -q flashsale_gateway /etc/nginx/sites-available/flashsale 2>/dev/null; then
       check "proxy: https://$domain/actuator/health is UP" sh -c 'curl -fsS "https://'"$domain"'/actuator/health" | grep -q "\"UP\""'
       check "proxy: /actuator/env is NOT proxied (404)" sh -c 'curl -s -o /dev/null -w "%{http_code}" "https://'"$domain"'/actuator/env" | grep -qx 404'
+      if grep -q "location /grafana/" /etc/nginx/sites-available/flashsale; then
+        # shellcheck disable=SC2016  # $1 is meant for the inner sh: the value is passed as an argument, not pasted in
+        check "grafana: basic-auth file is root:www-data 640" \
+          sh -c '[ "$(stat -c %U:%G:%a "$1")" = root:www-data:640 ]' _ "$GRAFANA_HTPASSWD"
+        # shellcheck disable=SC2016  # same: $1 is the domain, passed as an argument
+        check "grafana: /grafana/ asks for a password (401)" \
+          sh -c 'curl -s -o /dev/null -w "%{http_code}" "https://$1/grafana/" | grep -qx 401' _ "$domain"
+      fi
     else
       echo "  SKIP  proxy checks (run: sudo bash $0 proxy <domain>)"
     fi
@@ -354,7 +395,7 @@ part_check() {
 
 # ---------------------------------------------------------------------------------------------------------------
 part=${1:-}
-[ -n "$part" ] || { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
+[ -n "$part" ] || { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; exit 1; }
 require_root "$@"
 shift
 case "$part" in
@@ -364,8 +405,9 @@ case "$part" in
   firewall) part_firewall ;;
   nginx)    part_nginx "$@" ;;
   https)    part_https "$@" ;;
+  grafana)  part_grafana "$@" ;;
   proxy)    part_proxy "$@" ;;
   app)      part_app ;;
   check)    part_check "$@" ;;
-  *)        die "unknown part '$part' (system | ssh | docker | firewall | nginx | https | proxy | app | check)" ;;
+  *)        die "unknown part '$part' (system | ssh | docker | firewall | nginx | https | grafana | proxy | app | check)" ;;
 esac

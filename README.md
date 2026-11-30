@@ -108,7 +108,8 @@ Nginx + Let's Encrypt, app folder, checks).
 **CI/CD (GitHub Actions).**
 - Every pull request runs `.github/workflows/ci.yml`:
   - `test`: `./mvnw verify`, all modules, Testcontainers
-  - `stack`: all 8 containers on the runner + the end-to-end flow
+  - `stack`: all 8 containers + Prometheus/Grafana on the runner, the end-to-end flow, then the observability check
+  - `observability (promtool)`: Prometheus config and alert-rule unit tests
 - Every push to `main` runs `deploy.yml`: CI → multi-arch images to
   `ghcr.io/<owner>/flashsale/<service>:<git-sha>` → SSH to the VM with a key that can only run
   `scripts/vm/deploy.sh <sha>` → smoke test over HTTPS.
@@ -131,6 +132,21 @@ gateway is published, on the VM's `127.0.0.1:8080`, and Nginx proxies `https://<
 Secrets are generated on the VM into `/opt/flashsale/.env` and `/opt/flashsale/keys` and are never in git. See
 [decision 009](docs/decisions/009-vm-deployment.md) and [decision 011](docs/decisions/011-docker-images.md)
 (memory budget table).
+
+## Observability: Prometheus + Grafana
+
+`deploy/compose.obs.yml` runs next to the app stack (same compose project):
+- **Prometheus** scrapes `/actuator/prometheus` of the 5 services every 15 s, keeps 7 days (max 1 GB) and evaluates
+  5 alert rules: error rate > 2 %, p95 > 500 ms, consumer lag > 1000, circuit breaker open, service down.
+  The rules have unit tests (`deploy/prometheus/tests/alerts-test.yml`, `promtool test rules` in CI).
+- **Grafana** at `https://<domain>/grafana/` (Nginx basic auth, then Grafana's login) with 5 dashboards provisioned
+  from `deploy/grafana/dashboards/`: service overview (rate, errors, p50/p95/p99 per endpoint), JVM + Hikari pool,
+  Kafka lag + outbox, Resilience4j, business.
+- Our own metrics: `orders_placed_total`, `orders_failed_total{reason}`, `stock_reserve_total{result}`,
+  `idempotency_replays_total`, `outbox_pending`. They are counted only after the database commit.
+- CI's `stack` job checks the real metric and label names the alerts and dashboards use (`stack.sh obs-check`).
+
+Setup on the VM: [runbook section 13](docs/deploy/oracle-vm.md). Design: [decision 014](docs/decisions/014-metrics.md).
 
 ## Smoke test of the live system (k6)
 

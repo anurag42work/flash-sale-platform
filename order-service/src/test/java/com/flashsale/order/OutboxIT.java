@@ -12,6 +12,7 @@ import com.flashsale.common.event.OrderCreated;
 import com.flashsale.order.outbox.OutboxRelay;
 import com.flashsale.order.outbox.OutboxWriter;
 import com.github.dockerjava.api.DockerClient;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -85,6 +86,9 @@ class OutboxIT {
     @Autowired
     OutboxRelay relay;
 
+    @Autowired
+    MeterRegistry meters;
+
     @MockitoSpyBean
     OutboxWriter outbox;
 
@@ -130,6 +134,8 @@ class OutboxIT {
                     "SELECT count(*) FROM outbox WHERE aggregate_id::text = ANY(?) AND attempts > 0 AND last_error IS NOT NULL",
                     Integer.class, (Object) orderIds.toArray(String[]::new)) > 0);
             assertThat(unsent(orderIds)).as("nothing published while Kafka is down").isEqualTo(5);
+            assertThat(meters.get("outbox.pending").gauge().value())
+                    .as("outbox_pending shows the waiting events").isGreaterThanOrEqualTo(5);
             downMillis = (System.nanoTime() - start) / 1_000_000;
         } finally {
             docker.unpauseContainerCmd(kafkaId).exec();
@@ -159,6 +165,8 @@ class OutboxIT {
                 downMillis, orderIds.size(), deliverMillis, received.size(), eventIds.size(), maxAttempts);
 
         assertThat(unsent(orderIds)).isZero();
+        assertThat(meters.get("outbox.pending").gauge().value()).as("outbox_pending = unsent rows in the table")
+                .isEqualTo(jdbc.queryForObject("SELECT count(*) FROM outbox WHERE sent_at IS NULL", Double.class));
         assertThat(received).as("one record per order").hasSize(5);
         assertThat(eventIds).hasSize(5);
         assertThat(received).extracting(ConsumerRecord::key).containsExactlyInAnyOrderElementsOf(orderIds);

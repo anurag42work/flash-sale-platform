@@ -32,6 +32,9 @@ public class SecurityConfig {
                         .pathMatchers("/api/auth/**").permitAll()
                         .pathMatchers(HttpMethod.GET, "/api/products/**").permitAll()
                         .pathMatchers("/actuator/health/**").permitAll()
+                        // Scraped by Prometheus on the Docker network. Not reachable from outside: the port is
+                        // published on 127.0.0.1 only and Nginx forwards just /api/ and /actuator/health.
+                        .pathMatchers(HttpMethod.GET, "/actuator/prometheus").permitAll()
                         .pathMatchers("/api/products/**", "/api/orders/**").authenticated()
                         // Anything not listed is closed.
                         .anyExchange().denyAll())

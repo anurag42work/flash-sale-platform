@@ -1,0 +1,14 @@
+# Loads every dashboard JSON in deploy/grafana/dashboards (mounted at /etc/grafana/dashboards) at startup and
+# re-reads the folder every 30 s. The repo is the source of truth: edits in the UI can't be saved over them
+# (allowUiUpdates: false). To change a dashboard: edit it in the UI, "Export as JSON", replace the file, commit.
+apiVersion: 1
+
+providers:
+  - name: flashsale
+    folder: Flash sale
+    type: file
+    disableDeletion: true
+    allowUiUpdates: false
+    updateIntervalSeconds: 30
+    options:
+      path: /etc/grafana/dashboards

@@ -36,7 +36,27 @@ jobs:
             **/target/failsafe-reports/
           retention-days: 7
 
+  # Prometheus config + alert rules (step 4.1): syntax, and the rule unit tests (which alert fires for which data).
+  # Same image as deploy/compose.obs.yml, so CI checks with the promtool of the Prometheus that will run.
+  observability:
+    name: observability (promtool)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check Prometheus config and alert rules, run the rule tests
+        run: |
+          promtool() {
+            docker run --rm -v "$PWD/deploy/prometheus:/etc/prometheus:ro" --entrypoint promtool \
+              prom/prometheus:v3.16.0 "$@"
+          }
+          promtool check config /etc/prometheus/prometheus.yml
+          promtool check rules /etc/prometheus/rules/alerts.yml
+          promtool test rules /etc/prometheus/tests/alerts-test.yml
+
   stack:
+    # Name kept from step 3.2 although it now also starts Prometheus + Grafana (compose.obs.yml, step 4.1):
+    # branch protection requires this check BY NAME, and a rename would leave PRs waiting for a check that never runs.
     name: stack (8 containers + e2e)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -54,6 +74,9 @@ jobs:
         run: bash scripts/vm/e2e-flow.sh
       - name: Every Kafka consumer group has partitions
         run: bash scripts/ci/stack.sh kafka-check
+      # After e2e, so the metrics have real traffic: targets up, real metric/label names, alerts, Grafana dashboards.
+      - name: Observability (Prometheus targets, metric names, Grafana dashboards)
+        run: bash scripts/ci/stack.sh obs-check
       - name: Container status and logs
         if: failure()
         run: bash scripts/ci/stack.sh logs

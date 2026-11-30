@@ -3,6 +3,7 @@ package com.flashsale.order;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.flashsale.order.idempotency.IdempotencyCleanup;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
@@ -67,6 +68,9 @@ class IdempotencyIT {
     @Autowired
     IdempotencyCleanup cleanup;
 
+    @Autowired
+    MeterRegistry meters;
+
     @BeforeEach
     void resetCatalog() {
         CATALOG.reset();
@@ -100,9 +104,16 @@ class IdempotencyIT {
         UUID user = UUID.randomUUID();
         String key = UUID.randomUUID().toString();
 
+        double createdBefore = meters.get("orders.placed").counter().count();
+        double replaysBefore = meters.get("idempotency.replays").counter().count();
+
         ResponseEntity<Map<String, Object>> first = post(user, key, order(1, 1));
         ResponseEntity<Map<String, Object>> retry = post(user, key, order(1, 1));
 
+        assertThat(meters.get("orders.placed").counter().count() - createdBefore)
+                .as("orders_placed_total: the replay is not a new order").isEqualTo(1);
+        assertThat(meters.get("idempotency.replays").counter().count() - replaysBefore)
+                .as("idempotency_replays_total").isEqualTo(1);
         assertThat(first.getHeaders().containsKey("Idempotent-Replayed")).isFalse();
         assertThat(retry.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
         assertThat(retry.getHeaders().getFirst("Idempotent-Replayed")).isEqualTo("true");

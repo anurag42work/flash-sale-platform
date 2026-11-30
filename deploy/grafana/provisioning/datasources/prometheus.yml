@@ -1,0 +1,15 @@
+# Grafana datasource, created at startup from this file (provisioning): nothing is clicked together by hand, and a
+# fresh Grafana (new VM, deleted volume) comes back identical. Dashboards refer to it by uid "prometheus".
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy                 # Grafana's backend calls Prometheus; the browser never talks to Prometheus
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      # = scrape_interval: lets $__rate_interval pick a rate() window of at least 4 scrapes.
+      timeInterval: 15s

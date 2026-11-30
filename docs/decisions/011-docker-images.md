@@ -76,7 +76,9 @@ be above the 2 cores.
 | | payment-service | 512 MiB | 234 MiB |
 | | gateway-service | 512 MiB | 180 MiB |
 | **Stack total** | | **4992 MiB (~4.9 GiB)** | **~1.66 GiB** |
-| Day 4 (planned, not yet measured) | Prometheus, Grafana, Loki, Zipkin | ~2 GiB reserved | – |
+| Observability (step 4.1, `compose.obs.yml`) | prometheus | 512 MiB | VM: to measure (laptop: 30-76 MiB) |
+| | grafana | 384 MiB | VM: to measure (laptop: 182-186 MiB) |
+| Day 4 still planned | Zipkin (step 4.2) | ~1.1 GiB left of the ~2 GiB reserved | – |
 | Host | OS, dockerd, containerd, Nginx, sshd, fail2ban | ~1 GiB reserved | – |
 | **Headroom** | page cache, bursts, a Day 4/5 container | **~4 GiB** | |
 

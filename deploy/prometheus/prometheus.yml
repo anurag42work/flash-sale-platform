@@ -1,0 +1,49 @@
+# Prometheus for the whole platform (step 4.1). Runs from deploy/compose.obs.yml next to deploy/compose.yml, in the
+# same compose project, so the service names below resolve on the same Docker network.
+#
+# Pull model: every 15 s Prometheus GETs /actuator/prometheus from each service and stores the samples with the
+# scrape time. One job per service, so the `job` label is the service name in every query and dashboard.
+# A service that does not answer gets up{job="..."} == 0 (alert ServiceDown).
+#
+# Check: docker run --rm -v "$PWD/deploy/prometheus:/etc/prometheus:ro" --entrypoint promtool \
+#          prom/prometheus:v3.16.0 check config /etc/prometheus/prometheus.yml
+# (Git Bash: prefix MSYS_NO_PATHCONV=1)
+
+global:
+  scrape_interval: 15s
+  scrape_timeout: 5s
+  evaluation_interval: 15s   # how often the alert rules are evaluated
+
+rule_files:
+  - /etc/prometheus/rules/*.yml
+
+scrape_configs:
+  - job_name: gateway-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["gateway-service:8080"]
+
+  - job_name: auth-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["auth-service:8081"]
+
+  - job_name: catalog-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["catalog-service:8082"]
+
+  - job_name: order-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["order-service:8083"]
+
+  - job_name: payment-service
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets: ["payment-service:8084"]
+
+  # Prometheus' own metrics (memory, number of series): shows when it gets close to its mem_limit.
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]

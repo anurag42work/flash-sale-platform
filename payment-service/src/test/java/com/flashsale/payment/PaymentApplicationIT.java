@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.context.annotation.Import;
@@ -27,6 +28,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 // Close this context after the class: a cached context keeps its Kafka listener and outbox relay running and
 // would react to the next test class's events on the shared broker.
 @DirtiesContext
+// Tests turn metrics export off by default; this test scrapes /actuator/prometheus (step 4.1).
+@AutoConfigureObservability(tracing = false)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class PaymentApplicationIT {
 
@@ -35,6 +38,19 @@ class PaymentApplicationIT {
 
     @Autowired
     JdbcTemplate jdbc;
+
+    /** What Prometheus scrapes (step 4.1): our gauge, the circuit breaker state and Kafka consumer lag. */
+    @Test
+    void prometheusEndpointHasTheCustomAndStandardMetrics() {
+        var response = rest.getForEntity("/actuator/prometheus", String.class);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody()).contains(
+                "outbox_pending",
+                "resilience4j_circuitbreaker_state{name=\"paymentProvider\"",
+                "kafka_consumer_fetch_manager_records_lag_max",
+                "hikaricp_connections_active");
+    }
 
     @Test
     void healthIsUp() {

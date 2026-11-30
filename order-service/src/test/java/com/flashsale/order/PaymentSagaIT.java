@@ -8,6 +8,8 @@ import com.flashsale.common.event.EventEnvelope;
 import com.flashsale.common.event.OrderFailed;
 import com.flashsale.common.event.PaymentCompleted;
 import com.flashsale.common.event.PaymentFailed;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -75,6 +77,9 @@ class PaymentSagaIT {
     @Autowired
     KafkaTemplate<String, String> kafka;
 
+    @Autowired
+    MeterRegistry meters;
+
     KafkaConsumer<String, String> consumer;
 
     @BeforeEach
@@ -124,6 +129,7 @@ class PaymentSagaIT {
         UUID orderId = createOrder();
         EventEnvelope<PaymentFailed> event = envelope(PaymentFailed.TYPE,
                 new PaymentFailed(orderId, UUID.randomUUID(), "DECLINED"));
+        double failedBefore = failedCount("PAYMENT_DECLINED");
 
         publish(PaymentFailed.TOPIC, orderId, event);
         publish(PaymentFailed.TOPIC, orderId, event); // redelivery: must not release the stock twice
@@ -137,6 +143,8 @@ class PaymentSagaIT {
         assertThat(jdbc.queryForObject("SELECT failure_reason FROM orders WHERE id = ?", String.class, orderId))
                 .isEqualTo("PAYMENT_DECLINED");
         assertThat(out).hasSize(1);
+        assertThat(failedCount("PAYMENT_DECLINED") - failedBefore)
+                .as("orders_failed_total{reason=PAYMENT_DECLINED}: the redelivery is not counted").isEqualTo(1);
         JsonNode data = json.readTree(out.get(0).value()).get("data");
         assertThat(data.get("orderId").asText()).isEqualTo(orderId.toString());
         assertThat(data.get("reason").asText()).isEqualTo("PAYMENT_DECLINED");
@@ -156,6 +164,21 @@ class PaymentSagaIT {
 
         assertThat(jdbc.queryForObject("SELECT failure_reason FROM orders WHERE id = ?", String.class, orderId))
                 .isEqualTo("PAYMENT_PROVIDER_UNAVAILABLE");
+    }
+
+    @Test
+    void anUnknownFailureReasonIsCountedAsOtherSoTheMetricCannotGrowWithoutLimit() throws Exception {
+        UUID orderId = createOrder();
+        double otherBefore = failedCount("OTHER");
+        publish(PaymentFailed.TOPIC, orderId,
+                envelope(PaymentFailed.TYPE, new PaymentFailed(orderId, UUID.randomUUID(), "CARD_STOLEN")));
+
+        awaitTrue(() -> "FAILED".equals(status(orderId)));
+        awaitTrue(() -> failedCount("OTHER") - otherBefore == 1); // counted just after the commit
+
+        assertThat(jdbc.queryForObject("SELECT failure_reason FROM orders WHERE id = ?", String.class, orderId))
+                .as("the order still keeps the real reason").isEqualTo("PAYMENT_CARD_STOLEN");
+        assertThat(meters.find("orders.failed").tag("reason", "PAYMENT_CARD_STOLEN").counter()).isNull();
     }
 
     @Test
@@ -237,6 +260,12 @@ class PaymentSagaIT {
 
     private static <T> EventEnvelope<T> envelope(String type, T data) {
         return new EventEnvelope<>(UUID.randomUUID(), type, 1, Instant.now(), data);
+    }
+
+    /** 0 until the first failure with this reason: the tagged counter is created on first use. */
+    private double failedCount(String reason) {
+        Counter counter = meters.find("orders.failed").tag("reason", reason).counter();
+        return counter == null ? 0 : counter.count();
     }
 
     private void publish(String topic, UUID key, EventEnvelope<?> event) throws Exception {
