@@ -58,12 +58,19 @@ bottleneck fixes (incidents 006-009) can be measured instead of guessed. All of 
 | Prometheus via SSH tunnel only | No new public surface | Behind Nginx too → convenient, one more thing to protect |
 | CI `obs-check` | Only the real services show the real metric names; a renamed label fails the PR | Trust the defaults → a broken panel or alert goes unnoticed until needed |
 
-## Measured (laptop, Windows 11, Docker Desktop/WSL2 capped at 3 GB, 2026-11-30)
+## Measured
+Laptop: Windows 11, Docker Desktop/WSL2 capped at 3 GB, 2026-11-30.
 - Prometheus: 30 MiB just after start, 76 MiB with Grafana querying it (no services running).
 - Grafana 13.3.2 (`cpus: 0.5`): 182 MiB after start, 186 MiB peak with 3 rounds of all 47 dashboard queries over 7 days.
 - Grafana first start (fresh volume, ~1700 DB migrations): 4 min 46 s once (images were being pulled at the same time)
   and 70 s once; restart 58 s. Hence the health check `start_period: 10m` and the 600 s deploy wait.
-- VM numbers: to be measured after the first deploy (`docker stats`), recorded in decision 011 section 6.
+- VM (Oracle A1, 2 OCPU / 12 GB, 2026-11-30, idle shortly after the first deploy): Prometheus 37 MiB, Grafana
+  225 MiB (59 % of 384 MiB); host `used` 2.9 GiB → 3.1 GiB with the 2 new containers, `available` 8.5 GiB. Details
+  in decision 011 section 6.
+- VM check after the deploy: all 6 targets up and all 5 alert rules inactive (Prometheus UI through an SSH tunnel), 5 dashboards in the folder "Flash sale". `kafka_producer_record_send_total`
+  was empty until the first order (the Kafka producer is created lazily on the first send). After `e2e-flow.sh`: one
+  series each for order-service and payment-service. That also explains the CI `obs-check` "no data" for the producer
+  panel: the series were younger than the panel's 1 min `rate()` window.
 
 ## Consequences
 - `GRAFANA_ADMIN_PASSWORD` must be in `/opt/flashsale/.env` **before** this is merged, or the deploy stops at
@@ -71,3 +78,10 @@ bottleneck fixes (incidents 006-009) can be measured instead of guessed. All of 
 - The Grafana basic-auth user is created once on the VM (`bootstrap.sh grafana`), then `bootstrap.sh proxy`
   installs the new Nginx site (runbook section 13).
 - The CI `stack` job keeps its name `stack (8 containers + e2e)`: branch protection requires it by name.
+- **The first deploy of this step started only 8 containers** (seen 2026-11-30): `deploy.sh` reads itself into memory
+  before `git checkout`, so the deploy of the merge commit ran the *previous* `deploy.sh`, which knew only
+  `compose.yml`. One manual `bash /opt/flashsale/src/scripts/vm/deploy.sh <sha>` started Prometheus and Grafana. Same
+  for any future change to `deploy.sh` or `lib.sh`: it takes effect from the next deploy.
+  - **Alternative:** let `deploy.sh` re-run itself (`exec`) after the checkout when it changed. Every deploy would
+    then use its own commit's script, but it adds a re-entry path to a script that runs as a forced SSH command.
+    Changes to these two files are rare, so a runbook note is enough.

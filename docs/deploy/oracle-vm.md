@@ -412,6 +412,14 @@ ls -l /opt/flashsale/.env                                                       
 **2. Merge** → the deploy starts 10 containers. Grafana's first start runs its database migrations (about 1-5 min,
 measured on the laptop); `deploy.sh` waits up to 600 s.
 
+**2b. Only 8 containers after that deploy?** (Happened on 2026-11-30.) `deploy.sh` reads itself into memory before it
+checks out the new commit, so this one deploy still ran the old `deploy.sh`, which doesn't know `compose.obs.yml`.
+Run the deploy once by hand (as ubuntu, same sha, the 8 app containers keep running):
+```bash
+bash /opt/flashsale/src/scripts/vm/deploy.sh $(git -C /opt/flashsale/src rev-parse HEAD)
+```
+The same applies whenever `deploy.sh` or `lib.sh` change: the change takes effect from the next deploy.
+
 **3. AFTER the deploy** (the clone now has the new `bootstrap.sh` and Nginx site):
 ```bash
 sudo bash /opt/flashsale/src/scripts/vm/bootstrap.sh grafana            # prints user + password ONCE: save them
@@ -449,7 +457,8 @@ free -h
 | `/grafana/` → 502 | Grafana isn't running/healthy yet: `dc ps grafana`, `dc logs grafana` |
 | `/grafana/` → 404 (placeholder page) | The new Nginx site isn't installed yet: run the `proxy` part |
 | Target DOWN in Prometheus | That service is down or slow (> 5 s scrape timeout); alert ServiceDown fires after 1 min |
-| A panel says "No data" | Nothing happened yet (e.g. no failed orders), or the metric name changed: the CI `obs-check` lists panels without data |
+| Only 8 containers, no `prometheus`/`grafana` in `dc ps` | The deploy ran the previous `deploy.sh` (step 2b): run `deploy.sh <sha>` once by hand |
+| A panel says "No data" | Nothing happened yet (e.g. no failed orders; Kafka producer metrics appear only after the first order since a restart), or the metric name changed: the CI `obs-check` lists panels without data |
 
 (`dc` = `docker compose -f /opt/flashsale/src/deploy/compose.yml -f /opt/flashsale/src/deploy/compose.obs.yml --env-file /opt/flashsale/.env`)
 
