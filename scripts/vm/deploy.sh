@@ -16,12 +16,12 @@ set -euo pipefail
 APP_DIR=/opt/flashsale
 SRC=$APP_DIR/src
 ENV_FILE=$APP_DIR/.env
-COMPOSE_FILE=$SRC/deploy/compose.yml
+
 DEFAULT_IMAGE_PREFIX=ghcr.io/anurag42work/flashsale
 
 # shellcheck source=scripts/vm/lib.sh
 . "$(dirname "$0")/lib.sh"
-compose() { docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "$@"; }
+compose() { compose_with "$SRC" --env-file "$ENV_FILE" "$@"; }
 
 env_value() { grep -E "^$1=" "$ENV_FILE" | tail -n 1 | cut -d= -f2- || true; }
 set_env() { # <name> <value>: replace the line, or add it
@@ -51,7 +51,7 @@ main() {
   set_env IMAGE_PREFIX "$prefix"
   set_env IMAGE_TAG "$sha"
   previous=$(env_value PREVIOUS_IMAGE_TAG)
-  compose config --quiet || die "deploy/compose.yml or $ENV_FILE is invalid (see the message above)"
+  compose config --quiet || die "the compose files in $SRC/deploy or $ENV_FILE are invalid (see the message above; a missing GRAFANA_ADMIN_PASSWORD shows up here)"
 
   log "Pulling $prefix/<service>:$sha"
   compose pull --quiet
@@ -59,7 +59,7 @@ main() {
   log "Starting (containers whose image or config changed are recreated, the others keep running)"
   compose up -d --no-build --remove-orphans
 
-  if ! (wait_healthy 300); then
+  if ! (wait_healthy 600); then
     echo
     echo "Deploy of $sha FAILED. The containers are left as they are, to look at (compose ps / logs)."
     if [ -n "$previous" ]; then

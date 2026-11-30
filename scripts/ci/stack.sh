@@ -4,30 +4,32 @@
 #
 #   bash scripts/ci/stack.sh up            # secrets + keys, build the 5 images, start, wait until healthy
 #   bash scripts/ci/stack.sh kafka-check   # every consumer group has partitions (fresh volume, auto-create off)
+#   bash scripts/ci/stack.sh obs-check     # Prometheus targets up, real metric/label names, Grafana dashboards
 #   bash scripts/ci/stack.sh logs          # on failure: status + last log lines of every container
 #   bash scripts/ci/stack.sh down          # stop and delete everything, volumes included
 #
-# Works on Linux with Docker (CI). Not for the 8 GB laptop: it starts all 8 containers (~5 GB of limits).
+# Works on Linux with Docker (CI). Not for the 8 GB laptop: it starts all 10 containers (~5.9 GB of limits).
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 WORK=${STACK_DIR:-${RUNNER_TEMP:-/tmp}/flashsale-stack}
 ENV_FILE=$WORK/.env
 KEYS_DIR=$WORK/keys
-COMPOSE_FILE=$ROOT/deploy/compose.yml
+
 SERVICES=(auth-service catalog-service order-service payment-service gateway-service)
 GROUPS_EXPECTED=(catalog-service order-service payment-service)
 
 # shellcheck source=scripts/vm/lib.sh
 . "$ROOT/scripts/vm/lib.sh"
-compose() { docker compose -f "$COMPOSE_FILE" --env-file "$ENV_FILE" "$@"; }
+compose() { compose_with "$ROOT" --env-file "$ENV_FILE" "$@"; }
 
 up() {
   log "Throwaway secrets in $WORK (this runner only)"
   mkdir -p "$KEYS_DIR"
   chmod 700 "$WORK" "$KEYS_DIR"
   install -m 600 /dev/null "$ENV_FILE"
-  for name in POSTGRES_PASSWORD AUTH_DB_PASSWORD CATALOG_DB_PASSWORD ORDER_DB_PASSWORD PAYMENT_DB_PASSWORD; do
+  for name in POSTGRES_PASSWORD AUTH_DB_PASSWORD CATALOG_DB_PASSWORD ORDER_DB_PASSWORD PAYMENT_DB_PASSWORD \
+      GRAFANA_ADMIN_PASSWORD; do
     echo "$name=$(openssl rand -hex 24)" >> "$ENV_FILE"
   done
   { echo "APP_UID=$(id -u)"; echo "APP_GID=$(id -g)"; echo "KEYS_DIR=$KEYS_DIR"; } >> "$ENV_FILE"
@@ -45,10 +47,10 @@ up() {
     echo "  $service built in $(( $(date +%s) - start )) s"
   done
 
-  log "Starting all 8 containers (fresh volumes)"
+  log "Starting all containers: 8 of the app + Prometheus + Grafana (fresh volumes)"
   start=$(date +%s)
   compose up -d
-  wait_healthy 300
+  wait_healthy 600
   echo "  healthy $(( $(date +%s) - start )) s after 'up'"
   compose ps --format 'table {{.Name}}\t{{.Status}}'
   # shellcheck disable=SC2046 # one argument per container id
@@ -73,6 +75,91 @@ kafka_check() {
   echo "  every consumer group has its partitions"
 }
 
+# Observability (step 4.1), after e2e so there is real traffic to see. Needs curl + jq (on the GitHub runner).
+# Checks what the laptop can't: the REAL metric and label names. An alert rule or panel with a wrong name returns
+# nothing, which looks exactly like "all fine".
+obs_check() {
+  # Published on the runner's loopback by compose.obs.yml. Overridable to test this function from another container.
+  local prom=${PROM_URL:-http://127.0.0.1:9090} grafana=${GRAFANA_URL:-http://127.0.0.1:3000/grafana}
+  local grafana_auth
+  grafana_auth="admin:$(grep '^GRAFANA_ADMIN_PASSWORD=' "$ENV_FILE" | cut -d= -f2-)"
+  query() { curl -fsS --get --data-urlencode "query=$1" "$prom/api/v1/query"; }
+  series() { query "$1" | jq '.data.result | length'; }
+
+  log "Prometheus: every target up (scraped every 15 s)"
+  local deadline=$(( $(date +%s) + 90 )) down
+  while :; do
+    down=$(curl -fsS "$prom/api/v1/targets" | jq -r '.data.activeTargets[] | select(.health != "up") | .labels.job')
+    [ -z "$down" ] && break
+    [ "$(date +%s)" -lt "$deadline" ] || die "targets not up after 90 s: $down"
+    sleep 5
+  done
+  curl -fsS "$prom/api/v1/targets" | jq -r '.data.activeTargets[] | "  \(.labels.job): \(.health)"'
+
+  log "Prometheus: the e2e order is visible (orders_placed_total >= 1)"
+  deadline=$(( $(date +%s) + 60 ))
+  until [ "$(series 'orders_placed_total >= 1')" -ge 1 ]; do
+    [ "$(date +%s)" -lt "$deadline" ] || die "orders_placed_total still < 1 after 60 s"
+    sleep 5
+  done
+  echo "  ok"
+
+  log "Prometheus: the series the alert rules and dashboards rely on exist, with these label names"
+  local missing=0 check name expr
+  local checks=(
+    "HighErrorRate/p95: requests by status + uri|http_server_requests_seconds_count{job=\"order-service\", uri=\"/api/orders\", status=~\"2..\"}"
+    "HighLatencyP95: histogram buckets (le)|http_server_requests_seconds_bucket{job=\"order-service\", uri=\"/api/orders\", le=\"+Inf\"}"
+    "KafkaConsumerLagHigh: catalog lag|kafka_consumer_fetch_manager_records_lag_max{job=\"catalog-service\"}"
+    "KafkaConsumerLagHigh: order lag|kafka_consumer_fetch_manager_records_lag_max{job=\"order-service\"}"
+    "KafkaConsumerLagHigh: payment lag|kafka_consumer_fetch_manager_records_lag_max{job=\"payment-service\"}"
+    "CircuitBreakerOpen: breaker state (name, state)|resilience4j_circuitbreaker_state{job=\"payment-service\", name=\"paymentProvider\", state=\"open\"}"
+    "business: stock reserved|stock_reserve_total{result=\"reserved\"} >= 1"
+    "business: outbox gauge order|outbox_pending{job=\"order-service\"}"
+    "business: outbox gauge payment|outbox_pending{job=\"payment-service\"}"
+    "business: idempotency counter|idempotency_replays_total"
+    "pool: Hikari per DB service|count(hikaricp_connections_active) >= 4"
+  )
+  for check in "${checks[@]}"; do
+    name=${check%%|*}
+    expr=${check#*|}
+    if [ "$(series "$expr")" -ge 1 ]; then echo "  OK       $name"; else echo "  MISSING  $name: $expr"; missing=$((missing + 1)); fi
+  done
+  [ "$missing" -eq 0 ] || die "$missing expected series missing (metric or label renamed?)"
+
+  log "Prometheus: 5 alert rules loaded, none firing on a healthy stack"
+  curl -fsS "$prom/api/v1/rules" | jq -e '[.data.groups[].rules[] | select(.type == "alerting")] | length == 5' >/dev/null \
+    || die "expected 5 alerting rules"
+  local firing
+  firing=$(curl -fsS "$prom/api/v1/alerts" | jq -r '.data.alerts[] | select(.state == "firing") | .labels.alertname')
+  [ -z "$firing" ] || die "alerts firing on a healthy stack: $firing"
+  echo "  ok"
+
+  log "Grafana: health, datasource, 5 dashboards"
+  curl -fsS "$grafana/api/health" | jq -e '.database == "ok"' >/dev/null || die "Grafana /api/health not ok"
+  curl -fsS -u "$grafana_auth" "$grafana/api/datasources/uid/prometheus/health" | jq -e '.status == "OK"' >/dev/null \
+    || die "Grafana cannot query Prometheus"
+  curl -fsS -u "$grafana_auth" "$grafana/api/search?type=dash-db" | jq -e 'length == 5' >/dev/null \
+    || die "expected 5 provisioned dashboards"
+  echo "  ok"
+
+  log "Grafana dashboards: every panel query runs (errors fail; 'no data' is listed, e.g. no failed order yet)"
+  local file errors=0 nodata=0 result
+  while IFS=$'\t' read -r file expr; do
+    result=$(curl -sS --get --data-urlencode "query=$expr" "$prom/api/v1/query")
+    if [ "$(jq -r .status <<<"$result")" != success ]; then
+      echo "  ERROR    $file: $expr -> $(jq -r .error <<<"$result")"
+      errors=$((errors + 1))
+    elif [ "$(jq '.data.result | length' <<<"$result")" -eq 0 ]; then
+      echo "  no data  $file: $expr"
+      nodata=$((nodata + 1))
+    fi
+  done < <(jq -r '.panels[].targets[] | [input_filename, (.expr | gsub("[$]__rate_interval"; "1m")
+             | gsub("[$]__range"; "1h") | gsub("[$]job"; ".*"))] | @tsv' "$ROOT"/deploy/grafana/dashboards/*.json \
+           | sed "s|$ROOT/deploy/grafana/dashboards/||")
+  [ "$errors" -eq 0 ] || die "$errors dashboard queries fail"
+  echo "  all queries run ($nodata without data right now)"
+}
+
 logs() {
   compose ps --all || true
   local service
@@ -87,7 +174,8 @@ down() { compose down -v --remove-orphans || true; rm -rf "$WORK"; }
 case "${1:-}" in
   up) up ;;
   kafka-check) kafka_check ;;
+  obs-check) obs_check ;;
   logs) logs ;;
   down) down ;;
-  *) die "usage: $0 up | kafka-check | logs | down" ;;
+  *) die "usage: $0 up | kafka-check | obs-check | logs | down" ;;
 esac

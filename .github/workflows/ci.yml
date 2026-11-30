@@ -55,6 +55,8 @@ jobs:
           promtool test rules /etc/prometheus/tests/alerts-test.yml
 
   stack:
+    # Name kept from step 3.2 although it now also starts Prometheus + Grafana (compose.obs.yml, step 4.1):
+    # branch protection requires this check BY NAME, and a rename would leave PRs waiting for a check that never runs.
     name: stack (8 containers + e2e)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -72,6 +74,9 @@ jobs:
         run: bash scripts/vm/e2e-flow.sh
       - name: Every Kafka consumer group has partitions
         run: bash scripts/ci/stack.sh kafka-check
+      # After e2e, so the metrics have real traffic: targets up, real metric/label names, alerts, Grafana dashboards.
+      - name: Observability (Prometheus targets, metric names, Grafana dashboards)
+        run: bash scripts/ci/stack.sh obs-check
       - name: Container status and logs
         if: failure()
         run: bash scripts/ci/stack.sh logs
