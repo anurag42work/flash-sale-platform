@@ -35,9 +35,14 @@ spring:
       # rebalances and redelivers the whole poll (incident 005).
       max-poll-records: 10
     listener:
+      # Tracing (step 4.2): the listener continues the trace from the record headers.
+      observation-enabled: true
       ack-mode: manual_immediate
       # One consumer thread per order.created partition (3): one slow charge no longer holds up all partitions.
       concurrency: 3
+    # Tracing (step 4.2): the producer puts the current trace into the record headers.
+    template:
+      observation-enabled: true
     producer:
       # Same producer settings as order-service (docs/design.md decision 23).
       acks: all
@@ -121,6 +126,22 @@ outbox:
   send-timeout: 15s
 
 management:
+  observations:
+    enable:
+      # Every @Scheduled run (outbox relay every 500 ms, reconciliation, cleanup) would be a trace of its own and
+      # bury the real ones. The relay continues the stored trace of each event instead (OutboxTracing).
+      "[tasks.scheduled.execution]": false
+  tracing:
+    sampling:
+      # Share of requests traced. 1.0 = every request; under load set TRACING_SAMPLING_PROBABILITY=0.1 in .env
+      # (decision 015). The trace id is in the logs either way; only sampled traces are sent to Zipkin.
+      probability: ${TRACING_SAMPLING_PROBABILITY:1.0}
+  zipkin:
+    tracing:
+      # Off by default: no Zipkin on the laptop or in tests. compose.yml turns it on (Zipkin from compose.obs.yml).
+      export:
+        enabled: ${TRACING_EXPORT_ENABLED:false}
+      endpoint: ${ZIPKIN_URL:http://localhost:9411/api/v2/spans}
   metrics:
     distribution:
       # Histogram buckets for request latency, so Prometheus can compute p50/p95/p99 across instances

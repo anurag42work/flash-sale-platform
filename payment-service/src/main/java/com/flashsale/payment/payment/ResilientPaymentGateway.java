@@ -9,6 +9,8 @@ import io.github.resilience4j.circuitbreaker.CallNotPermittedException;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.retry.Retry;
 import io.github.resilience4j.timelimiter.TimeLimiter;
+import io.micrometer.observation.Observation;
+import io.micrometer.observation.ObservationRegistry;
 import java.math.BigDecimal;
 import java.util.UUID;
 import java.util.concurrent.Callable;
@@ -39,12 +41,17 @@ import org.slf4j.LoggerFactory;
  * ends as a decline with reason {@value #PROVIDER_UNAVAILABLE}: the payment is FAILED, the order fails and the stock
  * is released. A decline from the provider is a normal answer: not an error, never retried.
  *
+ * <p>Tracing (step 4.2): the provider call is the observation {@value #CHARGE_OBSERVATION}: a span in the order's
+ * trace and a timer {@code payment_provider_charge_seconds}. It runs on the bulkhead's thread, which has no trace
+ * context of its own, so the caller's current observation (the Kafka listener's) is passed on as the parent.
+ *
  * <p>Known gap: a timeout means "no answer in time", not "not charged". A real provider may still charge after we
  * gave up; that needs reconciliation with the provider (docs/todo.md).
  */
 public class ResilientPaymentGateway {
 
     public static final String PROVIDER_UNAVAILABLE = "PROVIDER_UNAVAILABLE";
+    public static final String CHARGE_OBSERVATION = "payment.provider.charge";
     private static final Logger log = LoggerFactory.getLogger(ResilientPaymentGateway.class);
 
     private final MockPaymentProvider provider;
@@ -52,20 +59,25 @@ public class ResilientPaymentGateway {
     private final Retry retry;
     private final TimeLimiter timeLimiter;
     private final ThreadPoolBulkhead bulkhead;
+    private final ObservationRegistry observations;
 
     public ResilientPaymentGateway(MockPaymentProvider provider, CircuitBreaker circuitBreaker, Retry retry,
-            TimeLimiter timeLimiter, ThreadPoolBulkhead bulkhead) {
+            TimeLimiter timeLimiter, ThreadPoolBulkhead bulkhead, ObservationRegistry observations) {
         this.provider = provider;
         this.circuitBreaker = circuitBreaker;
         this.retry = retry;
         this.timeLimiter = timeLimiter;
         this.bulkhead = bulkhead;
+        this.observations = observations;
     }
 
     public ChargeResult charge(UUID orderId, BigDecimal amount) {
+        Observation parent = observations.getCurrentObservation(); // read on the caller's thread
         // bulkhead.executeSupplier throws BulkheadFullException at once when the pool and its queue are full.
         Callable<ChargeResult> timed = TimeLimiter.decorateFutureSupplier(timeLimiter,
-                () -> bulkhead.executeSupplier(() -> provider.charge(orderId, amount)).toCompletableFuture());
+                () -> bulkhead.executeSupplier(() -> Observation.createNotStarted(CHARGE_OBSERVATION, observations)
+                        .parentObservation(parent)
+                        .observe(() -> provider.charge(orderId, amount))).toCompletableFuture());
         Callable<ChargeResult> guarded = CircuitBreaker.decorateCallable(circuitBreaker, timed);
         Callable<ChargeResult> retried = Retry.decorateCallable(retry, guarded);
         try {

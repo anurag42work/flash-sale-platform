@@ -25,6 +25,7 @@ import io.github.resilience4j.retry.Retry;
 import io.github.resilience4j.retry.RetryConfig;
 import io.github.resilience4j.timelimiter.TimeLimiter;
 import io.github.resilience4j.timelimiter.TimeLimiterConfig;
+import io.micrometer.observation.ObservationRegistry;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -225,7 +226,7 @@ class ResilientPaymentGatewayTest {
             ThreadPoolBulkhead pool) {
         TimeLimiter limiter = TimeLimiter.of(TimeLimiterConfig.custom().timeoutDuration(timeout)
                 .cancelRunningFuture(true).build());
-        return new ResilientPaymentGateway(provider, breaker, retry, limiter, pool);
+        return new ResilientPaymentGateway(provider, breaker, retry, limiter, pool, ObservationRegistry.NOOP);
     }
 
     /** Window of 4 calls, opens at 50 % failures or 50 % slow calls; 2 test calls when half-open. */
