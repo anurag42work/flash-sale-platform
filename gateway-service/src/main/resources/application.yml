@@ -35,6 +35,8 @@ spring:
           #   replenishRate   tokens added per second (the sustained rate)
           #   burstCapacity   bucket size (how many requests can come at once)
           #   requestedTokens cost of one request (> 1 gives "N per minute" limits)
+          # Each value can be overridden by env (RATE_LIMIT_<ROUTE>_REPLENISH/_BURST, step 4.3) to raise limits for a
+          # load-test window only; the defaults below are the production limits (docs/deploy/oracle-vm.md section 15).
           # Key (RateLimitKeyResolver): route + user id from the JWT, or route + client IP without one.
           # The values are starting points (policy, not measurements); Day 4/5 load tests tune them.
           # More specific routes come first: the first matching route wins.
@@ -49,9 +51,9 @@ spring:
                 - name: RequestRateLimiter
                   args:
                     key-resolver: "#{@rateLimitKeyResolver}"
-                    redis-rate-limiter.replenishRate: 1
-                    redis-rate-limiter.burstCapacity: 60
-                    redis-rate-limiter.requestedTokens: 12
+                    redis-rate-limiter.replenishRate: ${RATE_LIMIT_LOGIN_REPLENISH:1}
+                    redis-rate-limiter.burstCapacity: ${RATE_LIMIT_LOGIN_BURST:60}
+                    redis-rate-limiter.requestedTokens: ${RATE_LIMIT_LOGIN_TOKENS:12}
             - id: auth
               uri: ${AUTH_URL:http://localhost:8081}
               predicates:
@@ -60,8 +62,8 @@ spring:
                 - name: RequestRateLimiter
                   args:
                     key-resolver: "#{@rateLimitKeyResolver}"
-                    redis-rate-limiter.replenishRate: 5
-                    redis-rate-limiter.burstCapacity: 10
+                    redis-rate-limiter.replenishRate: ${RATE_LIMIT_AUTH_REPLENISH:5}
+                    redis-rate-limiter.burstCapacity: ${RATE_LIMIT_AUTH_BURST:10}
             - id: catalog
               uri: ${CATALOG_URL:http://localhost:8082}
               predicates:
@@ -70,8 +72,8 @@ spring:
                 - name: RequestRateLimiter
                   args:
                     key-resolver: "#{@rateLimitKeyResolver}"
-                    redis-rate-limiter.replenishRate: 20
-                    redis-rate-limiter.burstCapacity: 40
+                    redis-rate-limiter.replenishRate: ${RATE_LIMIT_PRODUCTS_REPLENISH:20}
+                    redis-rate-limiter.burstCapacity: ${RATE_LIMIT_PRODUCTS_BURST:40}
             # Buying: a person clicking is fine, a bot hammering "buy" during the flash sale is not. Per user.
             - id: order-create
               uri: ${ORDER_URL:http://localhost:8083}
@@ -82,8 +84,8 @@ spring:
                 - name: RequestRateLimiter
                   args:
                     key-resolver: "#{@rateLimitKeyResolver}"
-                    redis-rate-limiter.replenishRate: 2
-                    redis-rate-limiter.burstCapacity: 5
+                    redis-rate-limiter.replenishRate: ${RATE_LIMIT_ORDER_CREATE_REPLENISH:2}
+                    redis-rate-limiter.burstCapacity: ${RATE_LIMIT_ORDER_CREATE_BURST:5}
             - id: order
               uri: ${ORDER_URL:http://localhost:8083}
               predicates:
@@ -92,8 +94,8 @@ spring:
                 - name: RequestRateLimiter
                   args:
                     key-resolver: "#{@rateLimitKeyResolver}"
-                    redis-rate-limiter.replenishRate: 20
-                    redis-rate-limiter.burstCapacity: 40
+                    redis-rate-limiter.replenishRate: ${RATE_LIMIT_ORDERS_REPLENISH:20}
+                    redis-rate-limiter.burstCapacity: ${RATE_LIMIT_ORDERS_BURST:40}
   security:
     oauth2:
       resourceserver:

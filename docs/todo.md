@@ -33,6 +33,13 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
   Alert on Redis being unreachable / limiter errors. → Day 4 (step 4.1).
 - [ ] **No alert when messages land on a DLT** (source: step 2.4). Add a metric (DLT end offsets or a counter in
   the recoverer) and a Grafana alert. → Day 4 (step 4.1).
+- [ ] **Every image build downloads Maven from Maven Central** (source: Deploy run 46474498562, 2026-11-30: all 5
+  `publish` jobs failed on `wget: Failed to fetch .../apache-maven-3.9.16-bin.zip`; a re-run passed). The wrapper's
+  download is the single point of failure of every deploy. Options: build stage `FROM maven:3.9.16-eclipse-temurin-21`
+  (no wrapper download), or retry the download. → when it happens again.
+- [ ] **Login brute-force protection is weaker during a load-test window** (source: step 4.3). The raised
+  `RATE_LIMIT_LOGIN_*` values apply to every client, not only k6. Keep windows short, remove them right after
+  (runbook 15). A client allow-list would avoid it, at the cost of a bypass in the gateway.
 
 ## Low
 
