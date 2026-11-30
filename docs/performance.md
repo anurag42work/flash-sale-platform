@@ -8,7 +8,15 @@ How to run: [runbook section 15](deploy/oracle-vm.md).
 
 | Date | Change | Target RPS | Achieved RPS | p50 | p95 | p99 | Error % | VM CPU % | Notes |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---|
-| | | | | | | | | | |
+| 2026-11-30 | baseline | 50 | 50.0 | 45 ms | 75 ms | 137 ms | 0.00 | 57* | All thresholds passed, 0 dropped. Orders p95 126 ms. [JSON](../loadtest/results/2026-11-30-1908Z-baseline-50rps.json) |
+| 2026-11-30 | baseline | 100 | 100.0 | 43 ms | 61 ms | 161 ms | 0.00 | – | First 100 RPS run, CPU not measured. [JSON](../loadtest/results/2026-11-30-1942Z-baseline-100rps.json) |
+| 2026-11-30 | baseline (repeat) | 100 | 100.0 | 42 ms | 59 ms | 111 ms | 0.00 | 58* | All thresholds passed, 0 dropped. Orders p95 74 ms. Same as the first run within 2 ms at p95. [JSON](../loadtest/results/2026-11-30-1955Z-baseline-100rps.json) |
+| 2026-11-30 | baseline | 200 | 185.2 | 1120 ms | 3302 ms | 4842 ms | 0.32 | 98 | **FAILED** (p95 of every type, order errors 3.23 %). 4990 dropped iterations: all 400 VUs waiting. Max 10.3 s. [JSON](../loadtest/results/2026-11-30-2020Z-baseline-200rps.json) |
+
+(*) Not comparable with each other: 57 % at 50 RPS and 58 % at 100 RPS can't both be right for twice the load. The idle VM
+measured **21 %** (2026-12-01, `vmstat`, no load), and the 50 RPS sample probably caught part of k6's setup (200 BCrypt
+registrations + logins: the auth-service spikes at the start of every run in the [CPU panel](img/baseline-jvm-hikari.png)).
+Only the 98 % at 200 RPS is clear-cut. Next runs: start `vmstat` strictly after k6 shows the `baseline` progress line.
 
 - **Change**: what is different from the row before (`baseline` for the first rows, then e.g. `incident 006 fix`).
 - **Achieved RPS**: requests per second during the 5-minute hold (the k6 summary's "achieved (hold phase)").
@@ -21,8 +29,8 @@ How to run: [runbook section 15](deploy/oracle-vm.md).
 | | |
 |---|---|
 | System under test | Oracle Cloud A1 (Ampere, arm64), 2 OCPU / 12 GB RAM, Ubuntu 24.04, Docker; 11 containers with the limits in [decision 011](decisions/011-docker-images.md) section 6. Nginx + TLS in front of the gateway |
-| Load generator | k6 2.3.0 on the laptop (Windows 11, 8 GB RAM, CPU: _to fill_), IntelliJ closed, `wsl --shutdown` (Docker off) |
-| Network | Home connection → VM over the internet (HTTPS). Round-trip time to the VM: _to fill (TCP connect time, runbook 15)_ ms |
+| Load generator | k6 2.3.0 on the laptop (Windows 11, 8 GB RAM, Intel Core i5-8265U 1.6 GHz, 4 cores), IntelliJ closed, `wsl --shutdown` (Docker off) |
+| Network | Home connection → VM over the internet (HTTPS). Round-trip time to the VM: ~65 ms (TCP connect time, 4 of 5 tries; the first, 513 ms, included DNS) |
 | Test | `loadtest/baseline.js`: 200 users, 80 % product list (random page), 10 % product detail, 10 % order (1 unit); ramp 1 min, hold 5 min, open model (arrival rate) |
 | Data | 10 000 seeded products (`LOAD-`, 1 000 000 units each, `scripts/vm/loadtest-seed.sh`) + what earlier runs left in the DB (orders, users) |
 | During the test | Login/register limits raised, other limits as in production; trace sampling 0.1 |
@@ -47,4 +55,28 @@ The last step that passes is the capacity; the first one that fails shows **why*
 
 | Date | Breaking step (RPS) | First symptom | Evidence |
 |---|---|---|---|
-| | | | |
+| 2026-11-30 | between 100 (passes) and 200 (fails) | VM CPU 98 %, and catalog-service's DB pool becomes the queue | Analysis below |
+
+### Analysis of the 200 RPS run (2026-11-30, local 01:44-01:50)
+From the k6 result JSON and three Grafana screenshots over all four runs (Prometheus data; the service logs were gone
+because the containers were recreated afterwards). The panel readings come from the screenshots.
+
+| Where | 50 / 100 RPS | 200 RPS | Screenshot |
+|---|---|---|---|
+| VM CPU (`vmstat`) | ~57 % (see the note above) | **98 %** | – |
+| CPU per JVM | every service low | gateway highest (~30 %), catalog and order next | [JVM + Hikari](img/baseline-jvm-hikari.png) |
+| catalog-service Hikari | pending 0, connection wait max ~28 ms | **pending up to ~190 threads, wait for a connection up to ~7 s** (pool: 10) | [JVM + Hikari](img/baseline-jvm-hikari.png) |
+| order-service threads | ~50 | ~220 (Tomcat's default maximum is 200 request threads) | [JVM + Hikari](img/baseline-jvm-hikari.png) |
+| gateway GC | ~0 % | **~20 % of the time in GC pauses** | [JVM + Hikari](img/baseline-jvm-hikari.png) |
+| Errors | none | `POST /api/orders` 503 from order-service and the gateway (3.23 % of orders), 5xx rate of order-service up to ~12 % for a moment; alerts `HighLatencyP95` firing for gateway and order | [Service overview](img/baseline-overview.png) |
+| Kafka / outbox | lag 0, outbox pending < 10 | lag max 5, outbox pending max ~20: **kept up**; catalog's `order.failed` listener up to ~3 s per record (waits for the same DB pool) | [Kafka + outbox](img/baseline-kafka-outbox.png) |
+
+**Reading:** at 200 RPS the 2 cores are full, every request gets slower, and catalog-service's 10 database connections
+are held longer. Its request threads then queue for a connection (up to ~190 waiting, up to ~7 s each). The order
+service calls catalog with a 2 s read timeout, so slow reserves turn into 503 for the client (the 3.23 % order errors),
+and order-service's threads pile up waiting for catalog. Kafka and the outbox were not the bottleneck.
+
+**Candidates for step 4.4** (each to be proven and re-measured with this test, not assumed): catalog's pool and its
+queries (incident 008 pool exhaustion, 007 missing index), the product list (006 N+1, 009 cache: 80 % of the requests
+are list reads that all hit the database), the gateway's GC under load (heap 70 % of 512 MiB), and the VM's idle
+CPU of 21 % (e.g. Kafka's health check starts a JVM every 15 s).
