@@ -108,7 +108,8 @@ Nginx + Let's Encrypt, app folder, checks).
 **CI/CD (GitHub Actions).**
 - Every pull request runs `.github/workflows/ci.yml`:
   - `test`: `./mvnw verify`, all modules, Testcontainers
-  - `stack`: all 8 containers + Prometheus/Grafana on the runner, the end-to-end flow, then the observability check
+  - `stack`: all 8 containers + Prometheus/Grafana/Zipkin on the runner, the end-to-end flow, then the observability
+    check (metric names, dashboards, one trace per order)
   - `observability (promtool)`: Prometheus config and alert-rule unit tests
 - Every push to `main` runs `deploy.yml`: CI → multi-arch images to
   `ghcr.io/<owner>/flashsale/<service>:<git-sha>` → SSH to the VM with a key that can only run
@@ -133,7 +134,7 @@ Secrets are generated on the VM into `/opt/flashsale/.env` and `/opt/flashsale/k
 [decision 009](docs/decisions/009-vm-deployment.md) and [decision 011](docs/decisions/011-docker-images.md)
 (memory budget table).
 
-## Observability: Prometheus + Grafana
+## Observability: Prometheus + Grafana + Zipkin
 
 `deploy/compose.obs.yml` runs next to the app stack (same compose project):
 - **Prometheus** scrapes `/actuator/prometheus` of the 5 services every 15 s, keeps 7 days (max 1 GB) and evaluates
@@ -147,6 +148,15 @@ Secrets are generated on the VM into `/opt/flashsale/.env` and `/opt/flashsale/k
 - CI's `stack` job checks the real metric and label names the alerts and dashboards use (`stack.sh obs-check`).
 
 Setup on the VM: [runbook section 13](docs/deploy/oracle-vm.md). Design: [decision 014](docs/decisions/014-metrics.md).
+
+**Tracing and logs (step 4.2).** One order is one trace from the gateway to payment and back, also across the
+transactional outbox: the outbox row stores the trace (`traceparent` + baggage) and the relay continues it, so Kafka
+carries it on. The gateway starts every trace, ignores trace headers sent by clients and sets the baggage
+`correlationId` + `userId`; every service log line (JSON, Elastic Common Schema) carries `traceId`, `spanId`,
+`correlationId` and `userId`. Traces go to **Zipkin** (in-memory, newest 50 000 spans, measured memory limit) and are
+viewed in Grafana (Explore → Zipkin). CI checks that the e2e order is one trace with spans of all 4 services.
+How to find one slow order starting from a log line: [runbook section 14](docs/deploy/oracle-vm.md). Design:
+[decision 015](docs/decisions/015-tracing-logs.md).
 
 ## Smoke test of the live system (k6)
 

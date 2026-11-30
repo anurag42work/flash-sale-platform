@@ -30,6 +30,11 @@ x-service: &service
     # One JSON object per log line (Elastic Common Schema) with traceId, spanId, correlationId, userId (step 4.2,
     # decision 015). Only here: the laptop and the tests keep the readable text format.
     LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
+    # Traces to Zipkin (compose.obs.yml). Sampling: 1.0 = every request; set TRACING_SAMPLING_PROBABILITY=0.1 in
+    # .env for load tests. If Zipkin is down, spans are dropped and the services carry on.
+    TRACING_EXPORT_ENABLED: "true"
+    ZIPKIN_URL: http://zipkin:9411/api/v2/spans
+    TRACING_SAMPLING_PROBABILITY: ${TRACING_SAMPLING_PROBABILITY:-1.0}
 
 services:
   postgres:

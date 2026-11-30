@@ -1,0 +1,9 @@
+# Traces (step 4.2): Grafana -> Explore -> Zipkin, or the trace link of a panel. Reaches Zipkin over the Docker network.
+apiVersion: 1
+datasources:
+  - name: Zipkin
+    type: zipkin
+    uid: zipkin
+    access: proxy
+    url: http://zipkin:9411
+    editable: false
