@@ -56,10 +56,18 @@ of 12 spans each across 5 service names, ~10 tags per span (~590 bytes of JSON p
 - Grafana 13.3.2 with both datasources, first start with a fresh volume: 275 MiB of 384 (decision 014 measured 182-186
   MiB with one datasource). One reading; the VM value decides whether 384m stays.
 - Not measured yet: the overhead of tracing on request latency (step 4.3 baseline runs with sampling 1.0 and 0.1).
-- VM numbers: after the deploy, in decision 011 section 6.
+- VM (Oracle A1, 2 OCPU / 12 GB, 2026-11-30, shortly after the deploy + one e2e order): zipkin 204 MiB of 448, grafana
+  230 MiB of 384 (so 384m stays), prometheus 55 MiB; host `used` 3.4 GiB, `available` 8.2 GiB (decision 011 section 6).
+- First trace on the VM (the e2e order right after the deploy, cold JVMs): one trace, 16 spans, 4 services, 1.84 s from
+  request to CONFIRMED; request 650 ms, `outbox publish` ~0.35 s after it ended. Same 16 spans as the CI trace check.
+  Screenshots: [overview](../img/trace-overview.png), [waterfall](../img/trace-waterfall.png).
 
 ## Consequences
-- Nothing to do by hand on the VM: `compose_with` already includes `compose.obs.yml`, so the deploy starts Zipkin.
+- The deploy starts Zipkin (`compose_with` already includes `compose.obs.yml`), **but Grafana must be restarted once**
+  (seen on the VM): its compose definition didn't change, so the deploy left it running, and Grafana reads datasource
+  files only at startup. Same for any later change in `deploy/grafana/provisioning/datasources/` (runbook 14).
+  - Alternative: a hash of the provisioning folder as a container label, so compose recreates Grafana when a file
+    changes. Automatic, but one more moving part in every deploy for a rare change.
 - Traces are lost when Zipkin restarts (deploy of a new Zipkin version, OOM). Metrics and logs are not.
 - Under load: set `TRACING_SAMPLING_PROBABILITY=0.1` in `/opt/flashsale/.env` and redeploy, or the cap holds only the
   last minutes. The trace id is in every log line either way; only sampled traces are in Zipkin.
