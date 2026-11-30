@@ -34,5 +34,49 @@ services:
       retries: 10
       start_period: 20s
 
+  # Dashboards. Reached through Nginx at https://<domain>/grafana/ (basic auth, then Grafana's own login), or
+  # with an SSH tunnel to 127.0.0.1:3000. Datasource + dashboards come from deploy/grafana (provisioning).
+  grafana:
+    image: grafana/grafana:13.3.2
+    restart: unless-stopped
+    # A ceiling, not a reservation: Grafana uses what it needs, the limit only caps it. Laptop check (2026-11-30):
+    # 182 MiB after start, 186 MiB with all 47 dashboard queries over 7 days (almost no data yet). 256m left too
+    # little room for real data, so 384m. Re-measure on the VM (decision 011 budget table).
+    mem_limit: 384m
+    cpus: 0.5
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?missing in .env}
+      # Served under /grafana/ behind Nginx. DOMAIN (optional in .env) only affects absolute links Grafana builds.
+      GF_SERVER_ROOT_URL: https://${DOMAIN:-localhost}/grafana/
+      GF_SERVER_SERVE_FROM_SUB_PATH: "true"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      # Less memory, no outgoing calls: no usage reporting, update checks, news feed or plugin downloads at start.
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      # No websockets (Grafana Live) through Nginx: dashboards refresh by polling (refresh: 30s).
+      GF_LIVE_MAX_CONNECTIONS: "0"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/etc/grafana/dashboards:ro
+      - grafanadata:/var/lib/grafana        # users, sessions, preferences (SQLite)
+    ports:
+      - "127.0.0.1:3000:3000"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:3000/grafana/api/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      # The FIRST start runs ~1700 database migrations: 4 min 46 s on the laptop at 0.5 CPU. A restart: 58 s.
+      # Failed checks inside start_period don't count; the first passing one makes it healthy at once.
+      start_period: 10m
+    depends_on:
+      prometheus: { condition: service_started }
+
 volumes:
   promdata:
+  grafanadata:

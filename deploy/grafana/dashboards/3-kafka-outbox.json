@@ -1,0 +1,54 @@
+{
+  "uid": "fs-kafka",
+  "title": "3. Kafka consumers + outbox",
+  "description": "Consumer lag and throughput per service, listener time, producer sends/errors, and outbox rows waiting to be published.",
+  "tags": ["flashsale"],
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "refresh": "30s",
+  "time": { "from": "now-1h", "to": "now" },
+  "panels": [
+    {
+      "id": 1, "type": "timeseries", "title": "Consumer lag: records behind on the slowest partition (alert above 1000)",
+      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [ { "refId": "A", "expr": "max by (job) (kafka_consumer_fetch_manager_records_lag_max)", "legendFormat": "{{job}}" } ],
+      "fieldConfig": { "defaults": { "min": 0, "custom": { "thresholdsStyle": { "mode": "line" } }, "thresholds": { "mode": "absolute", "steps": [ { "color": "green", "value": null }, { "color": "red", "value": 1000 } ] } } }
+    },
+    {
+      "id": 2, "type": "timeseries", "title": "Outbox rows not published yet (near 0 = relay keeps up)",
+      "gridPos": { "x": 12, "y": 0, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [ { "refId": "A", "expr": "outbox_pending", "legendFormat": "{{job}}" } ],
+      "fieldConfig": { "defaults": { "min": 0 } }
+    },
+    {
+      "id": 3, "type": "timeseries", "title": "Records consumed per second",
+      "gridPos": { "x": 0, "y": 8, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [ { "refId": "A", "expr": "sum by (job) (rate(kafka_consumer_fetch_manager_records_consumed_total[$__rate_interval]))", "legendFormat": "{{job}}" } ],
+      "fieldConfig": { "defaults": { "unit": "ops", "min": 0 } }
+    },
+    {
+      "id": 4, "type": "timeseries", "title": "Listener time per record (avg and max)",
+      "gridPos": { "x": 12, "y": 8, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (job) (rate(spring_kafka_listener_seconds_sum[$__rate_interval])) / sum by (job) (rate(spring_kafka_listener_seconds_count[$__rate_interval]))", "legendFormat": "{{job}} avg" },
+        { "refId": "B", "expr": "max by (job) (spring_kafka_listener_seconds_max)", "legendFormat": "{{job}} max" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" } }
+    },
+    {
+      "id": 5, "type": "timeseries", "title": "Producer: records sent and send errors per second",
+      "gridPos": { "x": 0, "y": 16, "w": 24, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (job) (rate(kafka_producer_record_send_total[$__rate_interval]))", "legendFormat": "{{job}} sent" },
+        { "refId": "B", "expr": "sum by (job) (rate(kafka_producer_record_error_total[$__rate_interval]))", "legendFormat": "{{job}} errors" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "ops", "min": 0 } }
+    }
+  ]
+}

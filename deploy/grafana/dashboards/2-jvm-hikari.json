@@ -1,0 +1,93 @@
+{
+  "uid": "fs-jvm",
+  "title": "2. JVM + Hikari pool",
+  "description": "Heap, GC, threads and CPU per service; database connection pool (Hikari) per service. Incident 008 (pool exhaustion) shows up in the pool panels.",
+  "tags": ["flashsale"],
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "refresh": "30s",
+  "time": { "from": "now-1h", "to": "now" },
+  "templating": {
+    "list": [
+      {
+        "name": "job",
+        "label": "Service",
+        "type": "query",
+        "datasource": { "type": "prometheus", "uid": "prometheus" },
+        "query": { "query": "label_values(jvm_memory_used_bytes, job)", "refId": "job" },
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "current": { "text": "All", "value": "$__all" }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1, "type": "timeseries", "title": "Heap used vs max (max = 70 % of the container limit)",
+      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (job) (jvm_memory_used_bytes{job=~\"$job\", area=\"heap\"})", "legendFormat": "{{job}} used" },
+        { "refId": "B", "expr": "sum by (job) (jvm_memory_max_bytes{job=~\"$job\", area=\"heap\"})", "legendFormat": "{{job}} max" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "bytes" } }
+    },
+    {
+      "id": 2, "type": "timeseries", "title": "Non-heap used (metaspace, code cache)",
+      "gridPos": { "x": 12, "y": 0, "w": 12, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [ { "refId": "A", "expr": "sum by (job) (jvm_memory_used_bytes{job=~\"$job\", area=\"nonheap\"})", "legendFormat": "{{job}}" } ],
+      "fieldConfig": { "defaults": { "unit": "bytes" } }
+    },
+    {
+      "id": 3, "type": "timeseries", "title": "Share of time in GC pauses",
+      "gridPos": { "x": 0, "y": 8, "w": 8, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [ { "refId": "A", "expr": "sum by (job) (rate(jvm_gc_pause_seconds_sum{job=~\"$job\"}[$__rate_interval]))", "legendFormat": "{{job}}" } ],
+      "fieldConfig": { "defaults": { "unit": "percentunit", "min": 0 } }
+    },
+    {
+      "id": 4, "type": "timeseries", "title": "CPU used by the process (1 = all CPUs the container sees)",
+      "gridPos": { "x": 8, "y": 8, "w": 8, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [ { "refId": "A", "expr": "process_cpu_usage{job=~\"$job\"}", "legendFormat": "{{job}}" } ],
+      "fieldConfig": { "defaults": { "unit": "percentunit", "min": 0 } }
+    },
+    {
+      "id": 5, "type": "timeseries", "title": "Live threads",
+      "gridPos": { "x": 16, "y": 8, "w": 8, "h": 8 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [ { "refId": "A", "expr": "jvm_threads_live_threads{job=~\"$job\"}", "legendFormat": "{{job}}" } ]
+    },
+    {
+      "id": 6, "type": "timeseries", "title": "Hikari: active / idle / pending connections (pending > 0 = threads waiting for a connection)",
+      "gridPos": { "x": 0, "y": 16, "w": 12, "h": 9 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (job) (hikaricp_connections_active{job=~\"$job\"})", "legendFormat": "{{job}} active" },
+        { "refId": "B", "expr": "sum by (job) (hikaricp_connections_idle{job=~\"$job\"})", "legendFormat": "{{job}} idle" },
+        { "refId": "C", "expr": "sum by (job) (hikaricp_connections_pending{job=~\"$job\"})", "legendFormat": "{{job}} pending" },
+        { "refId": "D", "expr": "sum by (job) (hikaricp_connections_max{job=~\"$job\"})", "legendFormat": "{{job}} max" }
+      ]
+    },
+    {
+      "id": 7, "type": "timeseries", "title": "Hikari: time to get a connection (avg and max)",
+      "gridPos": { "x": 12, "y": 16, "w": 12, "h": 9 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [
+        { "refId": "A", "expr": "sum by (job) (rate(hikaricp_connections_acquire_seconds_sum{job=~\"$job\"}[$__rate_interval])) / sum by (job) (rate(hikaricp_connections_acquire_seconds_count{job=~\"$job\"}[$__rate_interval]))", "legendFormat": "{{job}} avg" },
+        { "refId": "B", "expr": "max by (job) (hikaricp_connections_acquire_seconds_max{job=~\"$job\"})", "legendFormat": "{{job}} max" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" } }
+    },
+    {
+      "id": 8, "type": "timeseries", "title": "Hikari: connection timeouts per second (requests that gave up waiting)",
+      "gridPos": { "x": 0, "y": 25, "w": 24, "h": 7 },
+      "datasource": { "type": "prometheus", "uid": "prometheus" },
+      "targets": [ { "refId": "A", "expr": "sum by (job) (rate(hikaricp_connections_timeout_total{job=~\"$job\"}[$__rate_interval]))", "legendFormat": "{{job}}" } ],
+      "fieldConfig": { "defaults": { "unit": "ops", "min": 0 } }
+    }
+  ]
+}
