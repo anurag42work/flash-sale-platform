@@ -1,0 +1,123 @@
+# Unit tests for rules/alerts.yml (promtool test rules). Each test feeds synthetic series, one sample per minute
+# ("0+3x20" = start at 0, add 3 each minute, 20 times), then checks which alerts are FIRING at eval_time.
+# An empty exp_alerts list means "this alert must NOT fire".
+#
+#   docker run --rm -v "$PWD/deploy/prometheus:/etc/prometheus:ro" --entrypoint promtool \
+#     prom/prometheus:v3.16.0 test rules /etc/prometheus/tests/alerts-test.yml
+
+rule_files:
+  - ../rules/alerts.yml
+
+evaluation_interval: 15s
+
+tests:
+  # ---- HighErrorRate: > 2 % 5xx for 5 minutes ----
+  - interval: 1m
+    input_series:
+      # order-service: 3 errors and 97 successes per minute = 3 %
+      - series: 'http_server_requests_seconds_count{job="order-service",uri="/api/orders",status="500"}'
+        values: '0+3x20'
+      - series: 'http_server_requests_seconds_count{job="order-service",uri="/api/orders",status="202"}'
+        values: '0+97x20'
+      # catalog-service: 1 error per 100 = 1 %, under the limit
+      - series: 'http_server_requests_seconds_count{job="catalog-service",uri="/api/products",status="500"}'
+        values: '0+1x20'
+      - series: 'http_server_requests_seconds_count{job="catalog-service",uri="/api/products",status="200"}'
+        values: '0+99x20'
+      # payment-service: only failing HEALTH CHECKS, no real traffic -> ignored
+      - series: 'http_server_requests_seconds_count{job="payment-service",uri="/actuator/health",status="503"}'
+        values: '0+4x20'
+    alert_rule_test:
+      - eval_time: 3m          # true, but not yet for 5 minutes
+        alertname: HighErrorRate
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: HighErrorRate
+        exp_alerts:
+          - exp_labels: { severity: critical, job: order-service }
+            exp_annotations:
+              summary: "order-service: 3% of requests fail with 5xx (limit 2 %)"
+
+  # ---- HighLatencyP95: p95 > 500 ms for 5 minutes ----
+  - interval: 1m
+    input_series:
+      # catalog-service, per minute: 10 requests <= 100 ms, 40 more <= 500 ms, 50 more <= 1 s -> p95 ~ 0.95 s
+      - series: 'http_server_requests_seconds_bucket{job="catalog-service",uri="/api/products",le="0.1"}'
+        values: '0+10x20'
+      - series: 'http_server_requests_seconds_bucket{job="catalog-service",uri="/api/products",le="0.5"}'
+        values: '0+50x20'
+      - series: 'http_server_requests_seconds_bucket{job="catalog-service",uri="/api/products",le="1.0"}'
+        values: '0+100x20'
+      - series: 'http_server_requests_seconds_bucket{job="catalog-service",uri="/api/products",le="+Inf"}'
+        values: '0+100x20'
+      # order-service: 96 of 100 under 100 ms -> p95 < 100 ms
+      - series: 'http_server_requests_seconds_bucket{job="order-service",uri="/api/orders",le="0.1"}'
+        values: '0+96x20'
+      - series: 'http_server_requests_seconds_bucket{job="order-service",uri="/api/orders",le="0.5"}'
+        values: '0+100x20'
+      - series: 'http_server_requests_seconds_bucket{job="order-service",uri="/api/orders",le="1.0"}'
+        values: '0+100x20'
+      - series: 'http_server_requests_seconds_bucket{job="order-service",uri="/api/orders",le="+Inf"}'
+        values: '0+100x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: HighLatencyP95
+        exp_alerts:
+          - exp_labels: { severity: warning, job: catalog-service }
+            exp_annotations:
+              summary: "catalog-service: p95 latency 950ms (limit 500 ms)"
+
+  # ---- KafkaConsumerLagHigh: > 1000 records for 5 minutes ----
+  - interval: 1m
+    input_series:
+      - series: 'kafka_consumer_fetch_manager_records_lag_max{job="payment-service",client_id="consumer-payment-1"}'
+        values: '1500x10'
+      - series: 'kafka_consumer_fetch_manager_records_lag_max{job="order-service",client_id="consumer-order-1"}'
+        values: '500x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: KafkaConsumerLagHigh
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: KafkaConsumerLagHigh
+        exp_alerts:
+          - exp_labels: { severity: warning, job: payment-service }
+            exp_annotations:
+              summary: "payment-service: consumer is 1500 records behind (limit 1000)"
+
+  # ---- CircuitBreakerOpen: state open for 1 minute ----
+  - interval: 1m
+    input_series:
+      - series: 'resilience4j_circuitbreaker_state{job="payment-service",name="paymentProvider",state="open"}'
+        values: '0 0 1 1 1 1'
+      - series: 'resilience4j_circuitbreaker_state{job="payment-service",name="paymentProvider",state="closed"}'
+        values: '1 1 0 0 0 0'
+    alert_rule_test:
+      - eval_time: 1m          # still closed
+        alertname: CircuitBreakerOpen
+        exp_alerts: []
+      - eval_time: 4m          # open since minute 2
+        alertname: CircuitBreakerOpen
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: payment-service
+              name: paymentProvider
+              state: open
+            exp_annotations:
+              summary: "payment-service: circuit breaker paymentProvider is OPEN"
+
+  # ---- ServiceDown: scrape failing for 1 minute ----
+  - interval: 1m
+    input_series:
+      - series: 'up{job="auth-service",instance="auth-service:8081"}'
+        values: '1 0 0 0 0'
+      - series: 'up{job="gateway-service",instance="gateway-service:8080"}'
+        values: '1 1 1 1 1'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: ServiceDown
+        exp_alerts:
+          - exp_labels: { severity: critical, job: auth-service, instance: "auth-service:8081" }
+            exp_annotations:
+              summary: "auth-service is not answering scrapes"

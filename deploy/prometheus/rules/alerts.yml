@@ -1,0 +1,65 @@
+# Alert rules (step 4.1). Prometheus evaluates them every 15 s. A rule whose expression returns a series for the
+# whole `for:` duration becomes FIRING; it shows on Prometheus /alerts and in Grafana (ALERTS metric).
+# No Alertmanager: nothing is sent anywhere (no e-mail/chat). See docs/decisions/014-metrics.md.
+#
+# Requests to /actuator/** are left out of the HTTP rules: Docker health checks call /actuator/health every
+# 10-15 s and would hide real traffic (and their latency) in the averages.
+#
+# Unit tests: deploy/prometheus/tests/alerts-test.yml
+#   docker run --rm -v "$PWD/deploy/prometheus:/etc/prometheus:ro" --entrypoint promtool \
+#     prom/prometheus:v3.16.0 test rules /etc/prometheus/tests/alerts-test.yml
+
+groups:
+  - name: flashsale
+    rules:
+      - alert: HighErrorRate
+        # Share of 5xx responses per service over the last 5 minutes. No traffic -> 0/0 -> no result, no alert.
+        expr: |
+          sum by (job) (rate(http_server_requests_seconds_count{status=~"5..", uri!~"/actuator.*"}[5m]))
+            /
+          sum by (job) (rate(http_server_requests_seconds_count{uri!~"/actuator.*"}[5m]))
+            > 0.02
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.job }}: {{ $value | humanizePercentage }} of requests fail with 5xx (limit 2 %)"
+
+      - alert: HighLatencyP95
+        # p95 estimated from the histogram buckets of all instances of the service.
+        expr: |
+          histogram_quantile(0.95,
+            sum by (job, le) (rate(http_server_requests_seconds_bucket{uri!~"/actuator.*"}[5m])))
+            > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.job }}: p95 latency {{ $value | humanizeDuration }} (limit 500 ms)"
+
+      - alert: KafkaConsumerLagHigh
+        # Records the slowest partition of a consumer is behind, reported by the Kafka client itself.
+        expr: max by (job) (kafka_consumer_fetch_manager_records_lag_max) > 1000
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.job }}: consumer is {{ $value }} records behind (limit 1000)"
+
+      - alert: CircuitBreakerOpen
+        # 1 while the breaker is OPEN (payment provider calls fail fast with PROVIDER_UNAVAILABLE).
+        expr: resilience4j_circuitbreaker_state{state="open"} == 1
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.job }}: circuit breaker {{ $labels.name }} is OPEN"
+
+      - alert: ServiceDown
+        # Prometheus could not scrape the service (container down, or not answering within 5 s).
+        expr: up == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.job }} is not answering scrapes"

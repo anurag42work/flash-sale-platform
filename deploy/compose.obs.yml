@@ -1,0 +1,38 @@
+# Observability (Day 4), started TOGETHER with deploy/compose.yml as one compose project:
+#
+#   docker compose -f deploy/compose.yml -f deploy/compose.obs.yml --env-file /opt/flashsale/.env up -d
+#
+# Same project (name: flashsale from compose.yml) = same Docker network, so Prometheus reaches the services by name.
+# A separate file keeps the app stack readable and lets the app run without observability (CI stack job, laptop).
+#
+# Memory budget: docs/decisions/011-docker-images.md section 6 (~2 GiB reserved for Day 4 tools).
+#
+# Access: Prometheus is published on the VM's loopback only (Docker-published ports skip the host firewall).
+# From the laptop: ssh -L 9090:127.0.0.1:9090 ubuntu@<vm>, then open http://localhost:9090
+
+services:
+  prometheus:
+    image: prom/prometheus:v3.16.0
+    restart: unless-stopped
+    mem_limit: 512m
+    cpus: 0.5
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      # Keep at most 7 days AND at most 1 GB on disk, whichever limit is hit first.
+      - --storage.tsdb.retention.time=7d
+      - --storage.tsdb.retention.size=1GB
+    volumes:
+      - ./prometheus:/etc/prometheus:ro
+      - promdata:/prometheus
+    ports:
+      - "127.0.0.1:9090:9090"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:9090/-/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+volumes:
+  promdata:

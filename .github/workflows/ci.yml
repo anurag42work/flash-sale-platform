@@ -36,6 +36,24 @@ jobs:
             **/target/failsafe-reports/
           retention-days: 7
 
+  # Prometheus config + alert rules (step 4.1): syntax, and the rule unit tests (which alert fires for which data).
+  # Same image as deploy/compose.obs.yml, so CI checks with the promtool of the Prometheus that will run.
+  observability:
+    name: observability (promtool)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check Prometheus config and alert rules, run the rule tests
+        run: |
+          promtool() {
+            docker run --rm -v "$PWD/deploy/prometheus:/etc/prometheus:ro" --entrypoint promtool \
+              prom/prometheus:v3.16.0 "$@"
+          }
+          promtool check config /etc/prometheus/prometheus.yml
+          promtool check rules /etc/prometheus/rules/alerts.yml
+          promtool test rules /etc/prometheus/tests/alerts-test.yml
+
   stack:
     name: stack (8 containers + e2e)
     runs-on: ubuntu-24.04
