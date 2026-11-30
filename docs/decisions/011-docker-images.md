@@ -76,8 +76,8 @@ be above the 2 cores.
 | | payment-service | 512 MiB | 234 MiB |
 | | gateway-service | 512 MiB | 180 MiB |
 | **Stack total** | | **4992 MiB (~4.9 GiB)** | **~1.66 GiB** |
-| Observability (step 4.1, `compose.obs.yml`) | prometheus | 512 MiB | VM: to measure (laptop: 30-76 MiB) |
-| | grafana | 384 MiB | VM: to measure (laptop: 182-186 MiB) |
+| Observability (step 4.1, `compose.obs.yml`) | prometheus | 512 MiB | 37 MiB (VM, 2026-11-30, just after first start) |
+| | grafana | 384 MiB | 225 MiB (VM, 2026-11-30, just after first start) |
 | Day 4 still planned | Zipkin (step 4.2) | ~1.1 GiB left of the ~2 GiB reserved | – |
 | Host | OS, dockerd, containerd, Nginx, sshd, fail2ban | ~1 GiB reserved | – |
 | **Headroom** | page cache, bursts, a Day 4/5 container | **~4 GiB** | |
@@ -85,6 +85,11 @@ be above the 2 cores.
 - The limits are ceilings for load, not today's use. Idle use is about a third of them, measured with
   `docker stats`. Step 3.1 VM run (~1 min after start, before e2e): ~1.53 GiB in total (kafka 304 MiB, services
   187-255 MiB each, postgres 98 MiB, redis 4 MiB).
+- Step 4.1 VM run (2026-11-30, `docker stats` + `free -h`, idle shortly after the deploy): 8 app containers
+  alone: host `used` 2.9 GiB, `available` 8.8 GiB (kafka 630 MiB, services 216-277 MiB, postgres 95 MiB, redis
+  4 MiB). With Prometheus + Grafana (10 containers): `used` 3.1 GiB, `available` 8.5 GiB, swap 16 KiB. Grafana is at
+  59 % of its 384 MiB limit right after start, so the plan's 256 MiB would have been too tight; watch it once the
+  dashboards query several days of data.
 - From step 3.2 the VM no longer compiles: CI builds the images. The Maven builds were the VM's biggest
   short-lived memory user, and that is part of the headroom.
 - **Alternative:** limits equal to the measured idle use plus a margin (~2.5 GB in total). That would fit even more
