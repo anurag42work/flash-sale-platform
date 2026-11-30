@@ -519,5 +519,66 @@ Starting from Zipkin instead: Search → service `payment-service`, min duration
 | An order is split into 2 traces | The trace was lost at a thread hop or the outbox: CI `obs-check` catches this; look at `outbox.trace_headers` of the row |
 | Logs are plain text, not JSON | The container runs a pre-4.2 image or compose file (rollback): `dc config \| grep LOGGING_STRUCTURED` |
 
+## 15. Load tests (step 4.3)
+Design: [decision 016](../decisions/016-load-tests.md). Results go into [docs/performance.md](../performance.md).
+k6 runs on the **laptop**, never on the VM.
+
+### Before (VM, as ubuntu)
+```bash
+# 1. Raise only login/register (all k6 traffic is one IP) and trace 10 % of requests. Between the markers, so step 4
+#    removes exactly these lines.
+cat >> /opt/flashsale/.env <<'EOF'
+# LOADTEST-BEGIN (remove after the test: runbook 15)
+RATE_LIMIT_LOGIN_REPLENISH=50
+RATE_LIMIT_LOGIN_BURST=200
+RATE_LIMIT_LOGIN_TOKENS=1
+RATE_LIMIT_AUTH_REPLENISH=50
+RATE_LIMIT_AUTH_BURST=200
+TRACING_SAMPLING_PROBABILITY=0.1
+# LOADTEST-END
+EOF
+ls -l /opt/flashsale/.env                                                   # still -rw------- (600)
+# 2. Recreate the services with the new env (same commit; compose only recreates what changed).
+bash /opt/flashsale/src/scripts/vm/deploy.sh "$(git -C /opt/flashsale/src rev-parse HEAD)"
+dc exec -T gateway-service env | grep RATE_LIMIT_LOGIN                      # 50 / 200 / 1
+# 3. Products with stock (also sets the stock back to 1 000 000 before every run).
+bash /opt/flashsale/src/scripts/vm/loadtest-seed.sh
+```
+
+### Run (laptop, PowerShell, repo root)
+Close IntelliJ and other heavy apps, then `wsl --shutdown` (stops Docker): k6 gets the laptop's CPU and RAM.
+```powershell
+1..5 | ForEach-Object { curl.exe -o NUL -s -w "TCP connect %{time_connect} s`n" https://<DOMAIN>/actuator/health }   # ~ round-trip time (Oracle drops ping)
+k6 run -e BASE_URL=https://<DOMAIN> -e RPS=50 loadtest/baseline.js
+```
+During the 5-minute hold, on the VM (second SSH window), the average busy CPU (100 % = both cores):
+```bash
+sleep 60; vmstat 5 61 | awk 'NR > 3 { busy += 100 - $15; n++ } END { printf "VM CPU busy: %.0f %% (avg of %d samples)\n", busy / n, n }'
+```
+(start it together with k6: it waits out the 1-minute ramp, then samples the 5-minute hold every 5 s; vmstat's first
+line is the average since boot, so it is skipped).
+Watch Grafana meanwhile: dashboard 1 (rate, errors, p95 per endpoint), 2 (CPU, GC, Hikari pending), 3 (consumer lag,
+outbox_pending). Note what moves.
+
+Then the next step: run `loadtest-seed.sh` again (stock reset), wait ~2 minutes (queues drain), next `RPS`
+(50 → 100 → 200 → 400 ...) until a threshold fails or p95 jumps. How to read it: [performance.md](../performance.md)
+"Breaking point". Each run writes `loadtest/results/<UTC time>-baseline-<rps>rps.json`; keep the real runs.
+
+### After (VM): back to production limits
+```bash
+sed -i '/^# LOADTEST-BEGIN/,/^# LOADTEST-END/d' /opt/flashsale/.env
+grep -c 'RATE_LIMIT\|TRACING_SAMPLING' /opt/flashsale/.env                  # 0
+bash /opt/flashsale/src/scripts/vm/deploy.sh "$(git -C /opt/flashsale/src rev-parse HEAD)"
+dc exec -T gateway-service env | grep RATE_LIMIT_LOGIN                      # 1 / 60 / 12 again
+```
+Don't leave the raised values in: while they are set, login allows 50 attempts per second per IP for everybody.
+
+| Symptom | Cause → fix |
+|---|---|
+| k6 setup: `register: HTTP 429` or `login: HTTP 429` | Limits not raised: step 1 + 2 of "Before", check with `dc exec -T gateway-service env` |
+| k6 setup: `only N LOAD- products found` | Seed not run: `loadtest-seed.sh` |
+| Orders fail with 409 | Stock used up: `loadtest-seed.sh` resets it |
+| `dropped iterations` > 0 with the VM idle | The laptop can't keep up: close apps, lower `RPS`, check Task Manager |
+
 ## What comes next
 - **Day 3 (3.3):** a k6 smoke test (`loadtest/smoke.js`) against the live URL.
