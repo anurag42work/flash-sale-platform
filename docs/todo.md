@@ -40,6 +40,9 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
 - [ ] **Login brute-force protection is weaker during a load-test window** (source: step 4.3). The raised
   `RATE_LIMIT_LOGIN_*` values apply to every client, not only k6. Keep windows short, remove them right after
   (runbook 15). A client allow-list would avoid it, at the cost of a bypass in the gateway.
+- [ ] **The idle VM uses 21 % CPU** (source: step 4.3, `vmstat` with no load). One known contributor: Kafka's health
+  check starts a JVM (`kafka-broker-api-versions.sh`) every 15 s. Measure before changing (e.g. a cheaper check, longer
+  interval). → step 4.4 candidate.
 
 ## Low
 

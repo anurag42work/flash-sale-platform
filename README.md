@@ -179,6 +179,20 @@ k6 run -e BASE_URL=https://<your-domain> loadtest/smoke.js
 - Each run leaves 1 user and 1 order. If no product has stock, run `scripts/vm/e2e-flow.sh` on the VM.
 - Design and the first measured run: [decision 013](docs/decisions/013-smoke-test.md).
 
+## Baseline load test (k6, step 4.3)
+
+`loadtest/baseline.js` from the laptop against the live VM (2 OCPU / 12 GB): 200 users, 80 % product list, 10 % product
+detail, 10 % orders, open model, 1 min ramp + 5 min hold. Measured 2026-11-30 ([all numbers and the setup](docs/performance.md)):
+
+| Target | Achieved | p50 / p95 / p99 | Errors | Result |
+|---|---|---|---|---|
+| 50 RPS | 50.0 | 45 / 75 / 137 ms | 0 % | passed |
+| 100 RPS | 100.0 | 42 / 59 / 111 ms | 0 % | passed (repeated: p95 61 ms) |
+| 200 RPS | 185.2 | 1120 / 3302 / 4842 ms | 0.32 % (orders 3.23 %) | failed: VM CPU 98 %, catalog's DB pool queue up to ~7 s |
+
+The system holds 100 RPS with a lot of room and breaks before 200. Day 4 step 4.4 fixes bottlenecks one at a time and
+re-runs the same test. How to run it: [runbook section 15](docs/deploy/oracle-vm.md). Design: [decision 016](docs/decisions/016-load-tests.md).
+
 ## Run locally
 
 Requirements: JDK 21, Docker. Maven isn't needed (the `./mvnw` wrapper downloads it).

@@ -520,15 +520,36 @@ Starting from Zipkin instead: Search → service `payment-service`, min duration
 | Logs are plain text, not JSON | The container runs a pre-4.2 image or compose file (rollback): `dc config \| grep LOGGING_STRUCTURED` |
 
 ## 15. Load tests (step 4.3)
-Design: [decision 016](../decisions/016-load-tests.md). Results go into [docs/performance.md](../performance.md).
-k6 runs on the **laptop**, never on the VM.
+Design: [decision 016](../decisions/016-load-tests.md). Results: [docs/performance.md](../performance.md).
+k6 runs on the **laptop**, never on the VM. You need 3 windows:
 
-### Before (VM, as ubuntu)
+| Window | What it is | Used in steps |
+|---|---|---|
+| **VM-1** | SSH session to the VM (`ssh flashsale` in PowerShell) | 1, 2, 3, 5, 7 |
+| **VM-2** | a second SSH session to the VM | 6 (CPU measurement during each run) |
+| **LAPTOP** | PowerShell in `C:\dev\flash-sale-platform` | 4, 6 |
+| (Browser) | Grafana `https://<DOMAIN>/grafana/` | 6 (watch the dashboards) |
+
+How long: ~15 min of setup, then ~8 min per run (1 setup + 1 ramp + 5 hold + ~1 summary) + 2 min pause between runs.
+
+### Step 1 (VM-1): a shortcut for docker compose
+Every new SSH window forgets it, so run this first in VM-1 **and** VM-2:
 ```bash
-# 1. Raise only login/register (all k6 traffic is one IP) and trace 10 % of requests. Between the markers, so step 4
-#    removes exactly these lines.
+alias dc='docker compose -f /opt/flashsale/src/deploy/compose.yml -f /opt/flashsale/src/deploy/compose.obs.yml --env-file /opt/flashsale/.env'
+dc ps --format 'table {{.Name}}\t{{.Status}}'          # expect 11 containers, all "Up ... (healthy)"
+```
+
+### Step 2 (VM-1): raise the login/register limits and lower trace sampling
+**Why:** all k6 requests come from your one IP; login allows 5 per minute per IP, and setup logs in 200 users. 10 %
+trace sampling keeps Zipkin useful under load.
+
+Copy the **whole block** (from `cat` to the last `EOF`) and paste it into VM-1, then press Enter once more if the
+prompt doesn't come back. There is no editor and nothing to save: `cat >> file <<'EOF'` appends every line you paste
+to the file, and the line `EOF` alone ends it. (If you prefer an editor: `nano /opt/flashsale/.env`, paste the 8
+lines between the `EOF`s at the end, save with **Ctrl+O** then **Enter**, exit with **Ctrl+X**.)
+```bash
 cat >> /opt/flashsale/.env <<'EOF'
-# LOADTEST-BEGIN (remove after the test: runbook 15)
+# LOADTEST-BEGIN (remove after the test: runbook 15, step 7)
 RATE_LIMIT_LOGIN_REPLENISH=50
 RATE_LIMIT_LOGIN_BURST=200
 RATE_LIMIT_LOGIN_TOKENS=1
@@ -537,48 +558,104 @@ RATE_LIMIT_AUTH_BURST=200
 TRACING_SAMPLING_PROBABILITY=0.1
 # LOADTEST-END
 EOF
-ls -l /opt/flashsale/.env                                                   # still -rw------- (600)
-# 2. Recreate the services with the new env (same commit; compose only recreates what changed).
-bash /opt/flashsale/src/scripts/vm/deploy.sh "$(git -C /opt/flashsale/src rev-parse HEAD)"
-dc exec -T gateway-service env | grep RATE_LIMIT_LOGIN                      # 50 / 200 / 1
-# 3. Products with stock (also sets the stock back to 1 000 000 before every run).
-bash /opt/flashsale/src/scripts/vm/loadtest-seed.sh
+```
+Check (expect the 8 lines, and the file still `-rw-------`):
+```bash
+sed -n '/LOADTEST-BEGIN/,/LOADTEST-END/p' /opt/flashsale/.env
+ls -l /opt/flashsale/.env
 ```
 
-### Run (laptop, PowerShell, repo root)
-Close IntelliJ and other heavy apps, then `wsl --shutdown` (stops Docker): k6 gets the laptop's CPU and RAM.
-```powershell
-1..5 | ForEach-Object { curl.exe -o NUL -s -w "TCP connect %{time_connect} s`n" https://<DOMAIN>/actuator/health }   # ~ round-trip time (Oracle drops ping)
-k6 run -e BASE_URL=https://<DOMAIN> -e RPS=50 loadtest/baseline.js
+### Step 3 (VM-1): apply it, then seed products
+Recreate the containers with the new values (same commit, nothing is downloaded again; takes 1-3 minutes):
+```bash
+bash /opt/flashsale/src/scripts/vm/deploy.sh "$(git -C /opt/flashsale/src rev-parse HEAD)"
+dc exec -T gateway-service env | grep RATE_LIMIT_LOGIN      # expect REPLENISH=50, BURST=200, TOKENS=1
+bash /opt/flashsale/src/scripts/vm/loadtest-seed.sh         # expect load_products 10000, min_stock 1000000
 ```
-During the 5-minute hold, on the VM (second SSH window), the average busy CPU (100 % = both cores):
+
+### Step 4 (LAPTOP): prepare the laptop and note its specs
+Close IntelliJ, Docker Desktop and browsers except one Grafana tab. Then in PowerShell:
+```powershell
+wsl --shutdown
+cd C:\dev\flash-sale-platform
+Get-CimInstance Win32_Processor | Select-Object Name, NumberOfCores
+1..5 | ForEach-Object { curl.exe -o NUL -s -w "TCP connect %{time_connect} s`n" https://<DOMAIN>/actuator/health }
+```
+Note the CPU name and the 5 `TCP connect` times (send them, step 8). The repo must contain `loadtest/baseline.js`
+(main since PR 28).
+
+### Step 5 (VM-1): nothing to do, keep it open
+Use it for `dc logs` if something looks wrong during a run.
+
+### Step 6: one run = LAPTOP + VM-2 + Browser at the same time
+Start with `RPS=50`. Replace `<RPS>` below with the number of this run.
+
+**6a (LAPTOP):** start k6:
+```powershell
+k6 run -e BASE_URL=https://<DOMAIN> -e RPS=<RPS> loadtest/baseline.js
+```
+First it prints `setup: 200 users logged in, 500 LOAD- product ids, ... pages` (registration takes ~30-60 s), then a
+progress line starting with `baseline`.
+
+**6b (VM-2):** as soon as the `baseline` progress line appears on the laptop, start the CPU measurement. It waits 60 s
+(the ramp) and then measures the 5-minute hold; it prints one line at the end:
 ```bash
 sleep 60; vmstat 5 61 | awk 'NR > 3 { busy += 100 - $15; n++ } END { printf "VM CPU busy: %.0f %% (avg of %d samples)\n", busy / n, n }'
 ```
-(start it together with k6: it waits out the 1-minute ramp, then samples the 5-minute hold every 5 s; vmstat's first
-line is the average since boot, so it is skipped).
-Watch Grafana meanwhile: dashboard 1 (rate, errors, p95 per endpoint), 2 (CPU, GC, Hikari pending), 3 (consumer lag,
-outbox_pending). Note what moves.
 
-Then the next step: run `loadtest-seed.sh` again (stock reset), wait ~2 minutes (queues drain), next `RPS`
-(50 → 100 → 200 → 400 ...) until a threshold fails or p95 jumps. How to read it: [performance.md](../performance.md)
-"Breaking point". Each run writes `loadtest/results/<UTC time>-baseline-<rps>rps.json`; keep the real runs.
+**6c (Browser):** during the hold, look at Grafana (time range "Last 15 minutes", refresh 30 s) and note per dashboard:
+- **1. Service overview:** p95 per endpoint, error rate, requests per second
+- **2. JVM + Hikari pool:** CPU per service (which is highest), Hikari pending (any value > 0?), GC share
+- **3. Kafka consumers + outbox:** consumer lag, outbox pending (does it rise and stay up?)
 
-### After (VM): back to production limits
+**6d (LAPTOP), at the end:** k6 prints a block like this. Copy it from `Baseline: target` to `thresholds`:
+```
+Baseline: target 50 RPS, 200 users, ramp 1m, hold 5m
+  achieved (hold phase)      ...
+  dropped iterations         ...
+  ...
+  thresholds                 all passed
+```
+The same run is saved as a file automatically: `C:\dev\flash-sale-platform\loadtest\results\<UTC date-time>-baseline-<RPS>rps.json`
+(`Get-ChildItem loadtest\results` lists them). Keep the files; don't edit them.
+
+**6e: next run.** In VM-1 reset the stock, wait 2 minutes (queues drain), then repeat 6a-6d with the next RPS:
+```bash
+bash /opt/flashsale/src/scripts/vm/loadtest-seed.sh
+```
+Order of runs: **50 → 100 → 200 → 400**. Stop after the first run where `thresholds` says `FAILED`, or where p95 is
+much higher than in the run before (that is the breaking point; one failing run is enough).
+
+### Step 7 (VM-1): back to the production limits (don't skip)
+While the values are set, login allows 50 attempts per second per IP for everybody.
 ```bash
 sed -i '/^# LOADTEST-BEGIN/,/^# LOADTEST-END/d' /opt/flashsale/.env
-grep -c 'RATE_LIMIT\|TRACING_SAMPLING' /opt/flashsale/.env                  # 0
+grep -c 'RATE_LIMIT\|TRACING_SAMPLING' /opt/flashsale/.env  # expect 0
 bash /opt/flashsale/src/scripts/vm/deploy.sh "$(git -C /opt/flashsale/src rev-parse HEAD)"
-dc exec -T gateway-service env | grep RATE_LIMIT_LOGIN                      # 1 / 60 / 12 again
+dc exec -T gateway-service env | grep RATE_LIMIT_LOGIN      # expect REPLENISH=1, BURST=60, TOKENS=12
 ```
-Don't leave the raised values in: while they are set, login allows 50 attempts per second per IP for everybody.
 
+### Step 8: what to send for performance.md
+| What | Where it comes from |
+|---|---|
+| CPU name + cores, 5 TCP connect times | step 4 |
+| For **each** run: the k6 block `Baseline: target ...` → `thresholds ...` | step 6d (LAPTOP) |
+| For each run: the `VM CPU busy: ...` line | step 6b (VM-2) |
+| For each run: your Grafana notes | step 6c (Browser) |
+| Output of the last command of step 7 | step 7 (VM-1) |
+
+The JSON files don't need to be pasted: they are in `loadtest\results\` on the laptop, in the repo, where they are read
+and committed with performance.md.
+
+### If something goes wrong
 | Symptom | Cause → fix |
 |---|---|
-| k6 setup: `register: HTTP 429` or `login: HTTP 429` | Limits not raised: step 1 + 2 of "Before", check with `dc exec -T gateway-service env` |
-| k6 setup: `only N LOAD- products found` | Seed not run: `loadtest-seed.sh` |
-| Orders fail with 409 | Stock used up: `loadtest-seed.sh` resets it |
-| `dropped iterations` > 0 with the VM idle | The laptop can't keep up: close apps, lower `RPS`, check Task Manager |
+| setup: `register: HTTP 429` or `login: HTTP 429` | Limits not raised: steps 2 + 3, check with `dc exec -T gateway-service env \| grep RATE_LIMIT` |
+| setup: `only N LOAD- products found` | Seed not run: `bash /opt/flashsale/src/scripts/vm/loadtest-seed.sh` |
+| Orders fail with 409 | Stock used up: run the seed again |
+| `dropped iterations` > 0 and `VM CPU busy` low | The laptop can't keep up: close apps, check Task Manager; that run doesn't count |
+| `bash: dc: command not found` | Step 1 not done in this window |
+| k6 asks nothing and seems stuck after start | setup is registering 200 users (BCrypt): wait ~1 minute |
 
 ## What comes next
 - **Day 3 (3.3):** a k6 smoke test (`loadtest/smoke.js`) against the live URL.
