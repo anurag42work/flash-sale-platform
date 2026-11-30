@@ -2,11 +2,14 @@ package com.flashsale.catalog;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.context.ApplicationContext;
@@ -27,6 +30,8 @@ import org.springframework.http.ResponseEntity;
 // Close this context after the class: a cached context keeps its Kafka listener running and would react to the
 // next test class's events on the shared broker.
 @DirtiesContext
+// Tests turn metrics export off by default; this test scrapes /actuator/prometheus (step 4.1).
+@AutoConfigureObservability(tracing = false)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class CatalogFlowIT {
 
@@ -126,6 +131,30 @@ class CatalogFlowIT {
     @Test
     void reservingUnknownProductReturns404() {
         assertThat(reserve(999_999_999L, 1).getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+    }
+
+    @Test
+    void everyReserveOutcomeIsCountedWithItsResult() {
+        long id = createProduct("12.50", 2);
+        double reservedBefore = reserveCount("reserved");
+        double outOfStockBefore = reserveCount("out_of_stock");
+        double unknownBefore = reserveCount("unknown_product");
+
+        reserve(id, 2);              // ok, stock now 0
+        reserve(id, 1);              // 409
+        reserve(999_999_999L, 1);    // 404
+
+        assertThat(reserveCount("reserved") - reservedBefore).as("stock_reserve_total{result=reserved}").isEqualTo(1);
+        assertThat(reserveCount("out_of_stock") - outOfStockBefore).isEqualTo(1);
+        assertThat(reserveCount("unknown_product") - unknownBefore).isEqualTo(1);
+        assertThat(rest.getForObject("/actuator/prometheus", String.class))
+                .contains("stock_reserve_total{result=\"out_of_stock\"}");
+    }
+
+    /** 0 until the first reserve with this result: the tagged counter is created on first use. */
+    private double reserveCount(String result) {
+        Counter counter = context.getBean(MeterRegistry.class).find("stock.reserve").tag("result", result).counter();
+        return counter == null ? 0 : counter.count();
     }
 
     @Test

@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.http.HttpHeaders;
@@ -30,6 +31,8 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.reactive.server.WebTestClient;
 
 /** Real gateway (random port) in front of a fake downstream service. No Docker needed. */
+// Tests turn metrics export off by default; this test scrapes /actuator/prometheus (step 4.1).
+@AutoConfigureObservability(tracing = false)
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class GatewaySecurityTest {
 
@@ -109,6 +112,17 @@ class GatewaySecurityTest {
     void unknownPathsAreClosed() {
         client.get().uri("/api/admin/secrets").exchange()
                 .expectStatus().isUnauthorized();
+    }
+
+    @Test
+    void prometheusCanScrapeWithoutATokenButOtherActuatorPathsStayClosed() {
+        String body = client.get().uri("/actuator/prometheus").exchange()
+                .expectStatus().isOk()
+                .expectBody(String.class).returnResult().getResponseBody();
+        assertThat(body).contains("jvm_memory_used_bytes");
+
+        client.get().uri("/actuator/metrics").exchange().expectStatus().isUnauthorized();
+        client.post().uri("/actuator/prometheus").exchange().expectStatus().isUnauthorized();
     }
 
     // ---- public routes ----

@@ -5,7 +5,9 @@ import com.flashsale.common.event.OrderFailed;
 import com.flashsale.common.event.PaymentCompleted;
 import com.flashsale.common.event.PaymentFailed;
 import com.flashsale.order.outbox.OutboxWriter;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,14 +31,20 @@ public class OrderSagaService {
 
     private static final Logger log = LoggerFactory.getLogger(OrderSagaService.class);
 
+    /** Reasons payment-service sends (MockPaymentProvider, ResilientPaymentGateway, PaymentService.EXPIRED). */
+    static final Set<String> KNOWN_FAILURE_REASONS =
+            Set.of("PAYMENT_DECLINED", "PAYMENT_PROVIDER_UNAVAILABLE", "PAYMENT_EXPIRED");
+
     private final JdbcClient jdbc;
     private final OutboxWriter outbox;
     private final TransactionTemplate tx;
+    private final MeterRegistry meters;
 
-    OrderSagaService(JdbcClient jdbc, OutboxWriter outbox, TransactionTemplate tx) {
+    OrderSagaService(JdbcClient jdbc, OutboxWriter outbox, TransactionTemplate tx, MeterRegistry meters) {
         this.jdbc = jdbc;
         this.outbox = outbox;
         this.tx = tx;
+        this.meters = meters;
     }
 
     public void onPaymentCompleted(EventEnvelope<PaymentCompleted> event) {
@@ -52,11 +60,17 @@ public class OrderSagaService {
         UUID orderId = event.data().orderId();
         // e.g. PAYMENT_DECLINED, PAYMENT_PROVIDER_UNAVAILABLE (incident 005): the order shows why payment failed.
         String reason = "PAYMENT_" + event.data().reason();
-        tx.executeWithoutResult(status -> {
-            if (claim(event.eventId(), event.type()) && !failInTx(orderId, reason)) {
+        Boolean failed = tx.execute(status -> {
+            if (!claim(event.eventId(), event.type())) {
+                return false; // redelivery: already handled (and counted) the first time
+            }
+            boolean changed = failInTx(orderId, reason);
+            if (!changed) {
                 log.warn("PaymentFailed for order {} ignored: order not PENDING (or unknown)", orderId);
             }
+            return changed;
         });
+        countFailed(failed, reason);
     }
 
     /** Used by the reconciliation job: same rules as the events, in its own transaction. @return true if changed */
@@ -66,7 +80,21 @@ public class OrderSagaService {
 
     /** Used by the reconciliation job: same rules as the events, in its own transaction. @return true if changed */
     public boolean failIfPending(UUID orderId, String reason) {
-        return Boolean.TRUE.equals(tx.execute(status -> failInTx(orderId, reason)));
+        Boolean failed = tx.execute(status -> failInTx(orderId, reason));
+        countFailed(failed, reason);
+        return Boolean.TRUE.equals(failed);
+    }
+
+    /**
+     * orders_failed_total{reason}: called after the transaction committed, and only when the order really moved to
+     * FAILED. The tag is limited to known reasons: every distinct tag value is a separate series in Prometheus, so
+     * a free-text value could grow it without limit.
+     */
+    private void countFailed(Boolean failed, String reason) {
+        if (Boolean.TRUE.equals(failed)) {
+            String tag = KNOWN_FAILURE_REASONS.contains(reason) ? reason : "OTHER";
+            meters.counter("orders.failed", "reason", tag).increment();
+        }
     }
 
     private boolean confirmInTx(UUID orderId) {

@@ -28,6 +28,12 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
+        <!-- /actuator/prometheus for Prometheus to scrape (step 4.1). Version from the Spring Boot BOM. -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
+            <scope>runtime</scope>
+        </dependency>
         <!-- Reactive Redis client: Spring Cloud Gateway's RedisRateLimiter keeps its token buckets in Redis (step 2.7). -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
