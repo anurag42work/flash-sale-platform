@@ -2,6 +2,7 @@ package com.flashsale.order;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.flashsale.common.event.EventEnvelope;
 import com.flashsale.common.event.OrderCreated;
@@ -25,9 +26,12 @@ import org.apache.kafka.common.serialization.StringDeserializer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.actuate.observability.AutoConfigureObservability;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.client.TestRestTemplate;
 import org.springframework.context.annotation.Import;
 import org.springframework.core.ParameterizedTypeReference;
@@ -52,7 +56,10 @@ import org.springframework.test.context.DynamicPropertySource;
 @Import(TestcontainersConfiguration.class)
 @DirtiesContext
 @AutoConfigureObservability // tracing is off in @SpringBootTest unless asked for; export to Zipkin stays off
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        // JSON logs as in compose (4.2b): one test reads the order's log line and checks its trace fields.
+        properties = "logging.structured.format.console=ecs")
+@ExtendWith(OutputCaptureExtension.class)
 class OrderTracingIT {
 
     private static final ParameterizedTypeReference<Map<String, Object>> JSON = new ParameterizedTypeReference<>() {
@@ -140,6 +147,37 @@ class OrderTracingIT {
         ConsumerRecord<String, String> failed = awaitRecord(OrderFailed.TOPIC, orderId);
         assertThat(traceparent(failed)).as("listener -> saga -> outbox -> order.failed is one trace")
                 .contains(payment.context().traceId());
+    }
+
+    @Test
+    void theGatewaysBaggageIsInTheJsonLogLineAndTravelsWithTheEvent(CapturedOutput output) throws Exception {
+        UUID user = UUID.randomUUID();
+        String traceId = "0af7651916cd43dd8448eb211c80319c";
+        HttpHeaders headers = new HttpHeaders();
+        headers.set("X-User-Id", user.toString());
+        headers.set("Idempotency-Key", UUID.randomUUID().toString());
+        // What the gateway sends (TraceBaggageFilter + its routing span).
+        headers.set("traceparent", "00-" + traceId + "-b7ad6b7169203331-01");
+        headers.set("baggage", "correlationId=corr-42,userId=" + user);
+        Map<String, Object> body = Map.of("items", List.of(Map.of("productId", 1, "quantity", 1)));
+        ResponseEntity<Map<String, Object>> response = rest.exchange("/api/orders", HttpMethod.POST,
+                new HttpEntity<>(body, headers), JSON);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.ACCEPTED);
+        String orderId = (String) response.getBody().get("id");
+
+        String line = output.getOut().lines().filter(l -> l.contains("Order " + orderId + " accepted"))
+                .findFirst().orElseThrow();
+        System.out.printf("%n=== LOG LINE: %s ===%n%n", line);
+        JsonNode log = json.readTree(line);
+        assertThat(log.get("traceId").asText()).isEqualTo(traceId);
+        assertThat(log.get("spanId").asText()).hasSize(16);
+        assertThat(log.get("correlationId").asText()).isEqualTo("corr-42");
+        assertThat(log.get("userId").asText()).isEqualTo(user.toString());
+
+        Header baggage = awaitRecord(OrderCreated.TOPIC, UUID.fromString(orderId)).headers().lastHeader("baggage");
+        assertThat(baggage).as("baggage header on order.created").isNotNull();
+        assertThat(new String(baggage.value(), StandardCharsets.UTF_8))
+                .contains("correlationId=corr-42", "userId=" + user);
     }
 
     /** The test span's context goes out as traceparent (TestRestTemplate itself is not traced). */

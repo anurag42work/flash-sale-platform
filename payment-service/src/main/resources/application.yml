@@ -136,6 +136,12 @@ management:
       # Share of requests traced. 1.0 = every request; under load set TRACING_SAMPLING_PROBABILITY=0.1 in .env
       # (decision 015). The trace id is in the logs either way; only sampled traces are sent to Zipkin.
       probability: ${TRACING_SAMPLING_PROBABILITY:1.0}
+    baggage:
+      # Set only by the gateway (TraceBaggageFilter). Read from the W3C baggage header, passed on over HTTP, Kafka and
+      # the outbox, and put into the MDC, so every log line of this order carries them (decision 015).
+      remote-fields: correlationId, userId
+      correlation:
+        fields: correlationId, userId
   zipkin:
     tracing:
       # Off by default: no Zipkin on the laptop or in tests. compose.yml turns it on (Zipkin from compose.obs.yml).

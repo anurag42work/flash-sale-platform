@@ -11,6 +11,7 @@ import com.flashsale.common.event.PaymentCompleted;
 import com.flashsale.payment.payment.ResilientPaymentGateway;
 import com.flashsale.payment.provider.MockPaymentProvider;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.tracing.BaggageInScope;
 import io.micrometer.tracing.Span;
 import io.micrometer.tracing.Tracer;
 import java.math.BigDecimal;
@@ -28,6 +29,7 @@ import org.apache.kafka.clients.consumer.KafkaConsumer;
 import org.apache.kafka.common.header.Header;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.junit.jupiter.api.AfterEach;
+import org.slf4j.MDC;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -95,10 +97,13 @@ class PaymentTracingIT {
     void theOrderCreatedTraceContinuesThroughTheProviderCallIntoPaymentCompleted() throws Exception {
         AtomicReference<String> providerTrace = new AtomicReference<>();
         AtomicReference<String> providerThread = new AtomicReference<>();
+        AtomicReference<String> providerLogContext = new AtomicReference<>();
         doAnswer(call -> {
             Span current = tracer.currentSpan();
             providerTrace.set(current == null ? "none" : current.context().traceId());
             providerThread.set(Thread.currentThread().getName());
+            // What a log line on this thread would carry (MDC): trace id + the gateway's baggage.
+            providerLogContext.set(MDC.get("traceId") + " " + MDC.get("correlationId") + " " + MDC.get("userId"));
             return call.callRealMethod();
         }).when(provider).charge(any(), any());
         UUID orderId = UUID.randomUUID();
@@ -108,7 +113,9 @@ class PaymentTracingIT {
                 OrderCreated.VERSION, Instant.now(), data);
 
         Span order = tracer.nextSpan().name("test: order-service").start();
-        try (Tracer.SpanInScope ignored = tracer.withSpan(order)) {
+        try (Tracer.SpanInScope ignored = tracer.withSpan(order);
+                BaggageInScope correlation = tracer.createBaggageInScope("correlationId", "corr-7");
+                BaggageInScope user = tracer.createBaggageInScope("userId", data.userId().toString())) {
             // Spring Kafka's producer observation puts this span's context into the record headers.
             kafka.send(OrderCreated.TOPIC, orderId.toString(), json.writeValueAsString(event)).get(10, TimeUnit.SECONDS);
         } finally {
@@ -127,6 +134,8 @@ class PaymentTracingIT {
         assertThat(header).isNotNull();
         assertThat(new String(header.value(), StandardCharsets.UTF_8)).as("payment.completed is in the same trace")
                 .contains(traceId);
+        assertThat(providerLogContext.get()).as("MDC on the bulkhead thread")
+                .isEqualTo(traceId + " corr-7 " + data.userId());
         assertThat(meters.find(ResilientPaymentGateway.CHARGE_OBSERVATION).timer()).as("provider timer")
                 .isNotNull();
     }

@@ -37,8 +37,10 @@ wait_healthy() { # [timeout seconds, default 300]
         log "$service: $(docker inspect "$container" \
           --format 'restarts={{.RestartCount}} last exit code={{.State.ExitCode}} OOM-killed={{.State.OOMKilled}}')"
         echo "  (restarts > 0 = it crashes and Docker restarts it; OOM-killed=true or exit 137 = mem_limit too small)"
-        echo "  last log lines (stack-trace lines left out):"
-        compose logs --no-log-prefix --tail=200 "$service" | grep -v '^[[:space:]]*at ' | tail -25 | sed 's/^/    /'
+        echo "  last log lines (stack-trace lines left out, each cut to 400 characters):"
+        # JSON logs (step 4.2) keep a stack trace inside one line; text logs (before 4.2, rollback) have "at ..." lines.
+        compose logs --no-log-prefix --tail=200 "$service" | grep -v '^[[:space:]]*at ' | tail -25 | cut -c1-400 \
+          | sed 's/^/    /'
       done
       die "not healthy after $timeout s: $unhealthy"
     fi

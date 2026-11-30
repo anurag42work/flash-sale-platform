@@ -65,7 +65,9 @@ public class PaymentService {
 
         // Outside the DB transaction: no connection is held while the (possibly slow) provider works. Through the
         // gateway: timeout, retry, circuit breaker, bulkhead (incident 005); "unavailable" comes back as a decline.
+        long started = System.nanoTime();
         ChargeResult result = gateway.charge(order.orderId(), order.totalAmount());
+        long chargeMillis = (System.nanoTime() - started) / 1_000_000;
 
         tx.executeWithoutResult(status -> {
             int claimed = jdbc.sql("""
@@ -103,6 +105,9 @@ public class PaymentService {
                 outbox.add(PaymentFailed.TOPIC, order.orderId(), PaymentFailed.TYPE, PaymentFailed.VERSION,
                         new PaymentFailed(order.orderId(), paymentId, result.failureReason()));
             }
+            // One line per payment, with the provider time: a slow order is found here, then its trace (step 4.2).
+            log.info("Payment for order {}: {} in {} ms", order.orderId(),
+                    result.approved() ? "COMPLETED" : "FAILED " + result.failureReason(), chargeMillis);
         });
     }
 

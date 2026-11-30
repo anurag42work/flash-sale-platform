@@ -27,6 +27,9 @@ x-service: &service
   cpus: 1.5
   environment: &service-env
     JWT_ISSUER: flash-sale-auth
+    # One JSON object per log line (Elastic Common Schema) with traceId, spanId, correlationId, userId (step 4.2,
+    # decision 015). Only here: the laptop and the tests keep the readable text format.
+    LOGGING_STRUCTURED_FORMAT_CONSOLE: ecs
 
 services:
   postgres:
