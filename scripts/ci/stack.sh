@@ -119,10 +119,28 @@ obs_check() {
     "business: idempotency counter|idempotency_replays_total"
     "pool: Hikari per DB service|count(hikaricp_connections_active) >= 4"
   )
+  # Each target is scraped at its own moment within the 15 s cycle: orders_placed_total (order-service) can already
+  # be visible while catalog-service hasn't been scraped since the reserve. So every check gets 30 s (2 scrapes).
+  local metric found tries
   for check in "${checks[@]}"; do
     name=${check%%|*}
     expr=${check#*|}
-    if [ "$(series "$expr")" -ge 1 ]; then echo "  OK       $name"; else echo "  MISSING  $name: $expr"; missing=$((missing + 1)); fi
+    found=0
+    for tries in 1 2 3 4 5 6 7; do
+      if [ "$(series "$expr" 2>/dev/null || echo 0)" -ge 1 ]; then found=1; break; fi
+      [ "$tries" -lt 7 ] && sleep 5
+    done
+    if [ "$found" -eq 1 ]; then
+      echo "  OK       $name"
+    else
+      echo "  MISSING  $name: $expr"
+      # What exists under that metric name: tells a renamed label (series listed) from a missing metric (none).
+      metric=$(grep -oE '[a-z_:][a-z0-9_:]*' <<<"${expr#count(}" | head -n 1)
+      echo "           series named $metric right now:"
+      query "{__name__=\"$metric\"}" | jq -r '.data.result[] | "             \(.metric) = \(.value[1])"' | head -n 10
+      [ "$(series "{__name__=\"$metric\"}")" -ge 1 ] || echo "             (none)"
+      missing=$((missing + 1))
+    fi
   done
   [ "$missing" -eq 0 ] || die "$missing expected series missing (metric or label renamed?)"
 
