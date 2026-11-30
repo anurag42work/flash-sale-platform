@@ -4,11 +4,12 @@
 #
 #   bash scripts/ci/stack.sh up            # secrets + keys, build the 5 images, start, wait until healthy
 #   bash scripts/ci/stack.sh kafka-check   # every consumer group has partitions (fresh volume, auto-create off)
-#   bash scripts/ci/stack.sh obs-check     # Prometheus targets up, real metric/label names, Grafana dashboards
+#   bash scripts/ci/stack.sh obs-check     # Prometheus targets up, real metric/label names, Grafana dashboards,
+#                                          # one e2e order = one trace across 4 services in Zipkin
 #   bash scripts/ci/stack.sh logs          # on failure: status + last log lines of every container
 #   bash scripts/ci/stack.sh down          # stop and delete everything, volumes included
 #
-# Works on Linux with Docker (CI). Not for the 8 GB laptop: it starts all 10 containers (~5.9 GB of limits).
+# Works on Linux with Docker (CI). Not for the 8 GB laptop: it starts all 11 containers (~6.2 GiB of limits).
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -47,7 +48,7 @@ up() {
     echo "  $service built in $(( $(date +%s) - start )) s"
   done
 
-  log "Starting all containers: 8 of the app + Prometheus + Grafana (fresh volumes)"
+  log "Starting all containers: 8 of the app + Prometheus + Grafana + Zipkin (fresh volumes)"
   start=$(date +%s)
   compose up -d
   wait_healthy 600
@@ -81,6 +82,7 @@ kafka_check() {
 obs_check() {
   # Published on the runner's loopback by compose.obs.yml. Overridable to test this function from another container.
   local prom=${PROM_URL:-http://127.0.0.1:9090} grafana=${GRAFANA_URL:-http://127.0.0.1:3000/grafana}
+  local zipkin=${ZIPKIN_URL:-http://127.0.0.1:9411}
   local grafana_auth
   grafana_auth="admin:$(grep '^GRAFANA_ADMIN_PASSWORD=' "$ENV_FILE" | cut -d= -f2-)"
   query() { curl -fsS --get --data-urlencode "query=$1" "$prom/api/v1/query"; }
@@ -152,10 +154,12 @@ obs_check() {
   [ -z "$firing" ] || die "alerts firing on a healthy stack: $firing"
   echo "  ok"
 
-  log "Grafana: health, datasource, 5 dashboards"
+  log "Grafana: health, datasources (Prometheus, Zipkin), 5 dashboards"
   curl -fsS "$grafana/api/health" | jq -e '.database == "ok"' >/dev/null || die "Grafana /api/health not ok"
   curl -fsS -u "$grafana_auth" "$grafana/api/datasources/uid/prometheus/health" | jq -e '.status == "OK"' >/dev/null \
     || die "Grafana cannot query Prometheus"
+  curl -fsS -u "$grafana_auth" "$grafana/api/datasources/uid/zipkin/health" | jq -e '.status == "OK"' >/dev/null \
+    || die "Grafana cannot query Zipkin"
   curl -fsS -u "$grafana_auth" "$grafana/api/search?type=dash-db" | jq -e 'length == 5' >/dev/null \
     || die "expected 5 provisioned dashboards"
   echo "  ok"
@@ -176,6 +180,24 @@ obs_check() {
            | sed "s|$ROOT/deploy/grafana/dashboards/||")
   [ "$errors" -eq 0 ] || die "$errors dashboard queries fail"
   echo "  all queries run ($nodata without data right now)"
+
+  # Step 4.2: the e2e order must be ONE trace from the gateway to payment. A break anywhere (outbox, Kafka headers,
+  # the bulkhead thread) splits it into several traces, each with fewer services. Spans arrive asynchronously
+  # (reporter batches ~1 s, the outbox relay polls every 500 ms), hence the retry.
+  log "Zipkin: one e2e order is one trace across gateway, order, catalog and payment"
+  local want='["catalog-service","gateway-service","order-service","payment-service"]' best=""
+  deadline=$(( $(date +%s) + 60 ))
+  while :; do
+    # Per trace that touches payment-service: the sorted set of services in it. Keep the trace with the most.
+    best=$(curl -fsS "$zipkin/api/v2/traces?serviceName=payment-service&limit=50&lookback=3600000" | jq -c '
+      map({id: .[0].traceId, spans: length, services: (map(.localEndpoint.serviceName) | unique)})
+      | max_by(.services | length) // empty')
+    if [ -n "$best" ] && jq -e --argjson want "$want" '(.services - (.services - $want)) == $want' <<<"$best" >/dev/null
+    then break; fi
+    [ "$(date +%s)" -lt "$deadline" ] || die "no trace with all 4 services after 60 s; best: ${best:-none}"
+    sleep 5
+  done
+  echo "  $(jq -r '"trace \(.id): \(.spans) spans from \(.services | join(", "))"' <<<"$best")"
 }
 
 logs() {

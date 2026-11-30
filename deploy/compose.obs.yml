@@ -77,6 +77,27 @@ services:
     depends_on:
       prometheus: { condition: service_started }
 
+  # Traces (step 4.2). The services send finished spans to http://zipkin:9411/api/v2/spans (compose.yml env).
+  # Viewed in Grafana (datasource "Zipkin", Explore) or Zipkin's own UI through an SSH tunnel to 127.0.0.1:9411.
+  # In-memory storage: traces are lost on restart, which is fine for finding slow requests now (decision 015).
+  zipkin:
+    image: openzipkin/zipkin-slim:3.6.1
+    restart: unless-stopped
+    # Measured on the laptop (2026-11-30, 0.5 CPU, realistic 12-span traces): heap ~2 MiB per 1000 spans. 100 000
+    # spans in a 256 MiB heap -> OutOfMemoryError. With the cap below: container steady at ~320 MiB after 120 000
+    # spans sent (the oldest are dropped) and 3 big trace searches. 448m = ~30 % above that for ingest bursts.
+    mem_limit: 448m
+    cpus: 0.5
+    environment:
+      STORAGE_TYPE: mem
+      # Keep the newest 50 000 spans (~4000 orders at ~12 spans each). The image default is 500 000.
+      MEM_MAX_SPANS: "50000"
+      # Fixed heap (the image default for mem storage is 160m). Exit on OOM so Docker restarts it cleanly.
+      JAVA_OPTS: "-Xms192m -Xmx192m -XX:+ExitOnOutOfMemoryError"
+    ports:
+      - "127.0.0.1:9411:9411"
+    # The image has its own HEALTHCHECK (docker-healthcheck: GET /health every 5 s).
+
 volumes:
   promdata:
   grafanadata:

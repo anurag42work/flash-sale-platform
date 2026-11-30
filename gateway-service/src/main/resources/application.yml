@@ -106,6 +106,21 @@ spring:
           issuer-uri: ${JWT_ISSUER:flash-sale-auth}
 
 management:
+  tracing:
+    sampling:
+      # Share of requests traced. 1.0 = every request; under load set TRACING_SAMPLING_PROBABILITY=0.1 in .env
+      # (decision 015). The trace id is in the logs either way; only sampled traces are sent to Zipkin.
+      probability: ${TRACING_SAMPLING_PROBABILITY:1.0}
+    propagation:
+      # The gateway is the edge: it reads no trace context from clients (no b3, traceparent or baggage), so a client
+      # can't choose trace ids or force sampling. Every request starts a new trace here. It still sends W3C downstream.
+      consume: []
+  zipkin:
+    tracing:
+      # Off by default: no Zipkin on the laptop or in tests. compose.yml turns it on (Zipkin from compose.obs.yml).
+      export:
+        enabled: ${TRACING_EXPORT_ENABLED:false}
+      endpoint: ${ZIPKIN_URL:http://localhost:9411/api/v2/spans}
   metrics:
     distribution:
       # Histogram buckets for request latency, so Prometheus can compute p50/p95/p99 across instances

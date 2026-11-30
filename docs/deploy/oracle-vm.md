@@ -227,9 +227,9 @@ curl.exe -s http://localhost:8080/api/products?size=3
 
 ### Check that nothing internal is exposed
 ```bash
-sudo ss -tlnp | grep -E ':(8080|8081|8082|8083|8084|5432|6379|9092|9090|3000)\b'
+sudo ss -tlnp | grep -E ':(8080|8081|8082|8083|8084|5432|6379|9092|9090|3000|9411)\b'
 ```
-Expected: `127.0.0.1:8080` (gateway) and, from step 4.1, `127.0.0.1:9090` (Prometheus) and `127.0.0.1:3000` (Grafana), all docker-proxy. Nothing on `0.0.0.0` or `*`.
+Expected: `127.0.0.1:8080` (gateway) and, from step 4.1, `127.0.0.1:9090` (Prometheus), `127.0.0.1:3000` (Grafana) and, from step 4.2, `127.0.0.1:9411` (Zipkin), all docker-proxy. Nothing on `0.0.0.0` or `*`.
 
 ### Everyday commands
 ```bash
@@ -461,6 +461,49 @@ free -h
 | A panel says "No data" | Nothing happened yet (e.g. no failed orders; Kafka producer metrics appear only after the first order since a restart), or the metric name changed: the CI `obs-check` lists panels without data |
 
 (`dc` = `docker compose -f /opt/flashsale/src/deploy/compose.yml -f /opt/flashsale/src/deploy/compose.obs.yml --env-file /opt/flashsale/.env`)
+
+## 14. Tracing (Zipkin) and JSON logs (step 4.2)
+Design and alternatives: [decision 015](../decisions/015-tracing-logs.md). Nothing to set up by hand: the deploy starts
+Zipkin (`compose.obs.yml`, 127.0.0.1:9411) and the services send their spans to it. The service logs are JSON lines.
+
+| What | How |
+|---|---|
+| Look at a trace | Grafana → Explore → datasource **Zipkin** → query type *TraceID* → paste the trace id. Or *Search*: service, min duration |
+| Zipkin's own UI | Laptop: `ssh -N -L 9411:127.0.0.1:9411 flashsale`, then http://localhost:9411/zipkin/ |
+| Less tracing under load | `TRACING_SAMPLING_PROBABILITY=0.1` in `/opt/flashsale/.env`, then `bash /opt/flashsale/src/scripts/vm/deploy.sh $(git -C /opt/flashsale/src rev-parse HEAD)` (recreates the services with the new env). Remove the line for 1.0 again |
+| Memory of Zipkin | `docker stats --no-stream flashsale-zipkin-1` (limit 448 MiB, keeps the newest 50 000 spans) |
+
+### Find one slow order, starting from a log line
+Every order step writes one INFO line; the payment line has the provider time. All lines carry `traceId`,
+`correlationId` and `userId`.
+```bash
+dc logs --no-log-prefix payment-service | grep '"Payment for order' | grep -E ' in [0-9]{4,} ms' | tail -5   # >= 1 s
+dc logs --no-log-prefix payment-service | grep '"Payment for order <ORDER_ID>' | grep -o '"traceId":"[0-9a-f]*"'
+dc logs --no-log-prefix | grep '<TRACE_ID>'          # every log line of this order, in all services
+```
+Then open the trace id in Grafana (Explore → Zipkin → TraceID). The waterfall shows where the time went:
+
+| Span | Service | Long means |
+|---|---|---|
+| `http post /api/orders` | gateway, order | the request itself (catalog reserve, DB) |
+| `http post` (client) → `/internal/inventory/{id}/reserve` | order → catalog | stock reservation |
+| gap before `outbox publish` | order | the event waited in the outbox (relay polls every 500 ms; Kafka slow or down) |
+| `order.created receive` | payment | Kafka consumer |
+| `payment.provider.charge` | payment | the (mock) provider: latency, retries, timeouts (incident 005) |
+| `payment.completed receive` | order | the saga step |
+
+Span names are what Spring sets (HTTP: method + route, Kafka: topic + send/receive); check them in your first trace.
+
+Starting from Zipkin instead: Search → service `payment-service`, min duration `1s` → open a trace → its trace id →
+`dc logs --no-log-prefix | grep <TRACE_ID>`.
+
+### Troubleshooting
+| Symptom | Likely cause → fix |
+|---|---|
+| Grafana Explore: "Zipkin: connection refused" | Zipkin not running: `dc ps zipkin`, `dc logs zipkin` (OOM → `Terminating due to java.lang.OutOfMemoryError`, Docker restarts it) |
+| A trace is missing | Sampled out (`TRACING_SAMPLING_PROBABILITY` < 1), older than the newest 50 000 spans, or Zipkin restarted (in-memory) |
+| An order is split into 2 traces | The trace was lost at a thread hop or the outbox: CI `obs-check` catches this; look at `outbox.trace_headers` of the row |
+| Logs are plain text, not JSON | The container runs a pre-4.2 image or compose file (rollback): `dc config \| grep LOGGING_STRUCTURED` |
 
 ## What comes next
 - **Day 3 (3.3):** a k6 smoke test (`loadtest/smoke.js`) against the live URL.

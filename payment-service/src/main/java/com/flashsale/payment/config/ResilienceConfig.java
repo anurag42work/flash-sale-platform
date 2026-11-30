@@ -6,6 +6,7 @@ import io.github.resilience4j.bulkhead.ThreadPoolBulkheadRegistry;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerRegistry;
 import io.github.resilience4j.retry.RetryRegistry;
 import io.github.resilience4j.timelimiter.TimeLimiterRegistry;
+import io.micrometer.observation.ObservationRegistry;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -20,8 +21,9 @@ class ResilienceConfig {
 
     @Bean
     ResilientPaymentGateway resilientPaymentGateway(MockPaymentProvider provider, CircuitBreakerRegistry circuitBreakers,
-            RetryRegistry retries, TimeLimiterRegistry timeLimiters, ThreadPoolBulkheadRegistry bulkheads) {
+            RetryRegistry retries, TimeLimiterRegistry timeLimiters, ThreadPoolBulkheadRegistry bulkheads,
+            ObservationRegistry observations) {
         return new ResilientPaymentGateway(provider, circuitBreakers.circuitBreaker(PROVIDER), retries.retry(PROVIDER),
-                timeLimiters.timeLimiter(PROVIDER), bulkheads.bulkhead(PROVIDER));
+                timeLimiters.timeLimiter(PROVIDER), bulkheads.bulkhead(PROVIDER), observations);
     }
 }

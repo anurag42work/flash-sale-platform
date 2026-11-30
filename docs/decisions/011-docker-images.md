@@ -78,7 +78,8 @@ be above the 2 cores.
 | **Stack total** | | **4992 MiB (~4.9 GiB)** | **~1.66 GiB** |
 | Observability (step 4.1, `compose.obs.yml`) | prometheus | 512 MiB | 37 MiB (VM, 2026-11-30, just after first start) |
 | | grafana | 384 MiB | 225 MiB (VM, 2026-11-30, just after first start) |
-| Day 4 still planned | Zipkin (step 4.2) | ~1.1 GiB left of the ~2 GiB reserved | – |
+| | zipkin (step 4.2) | 448 MiB | VM: to measure (laptop: ~320 MiB at the 50 000-span cap, 203 MiB nearly empty) |
+| Day 4 tools total | prometheus + grafana + zipkin | 1344 MiB of the ~2 GiB reserved (~0.7 GiB left) | |
 | Host | OS, dockerd, containerd, Nginx, sshd, fail2ban | ~1 GiB reserved | – |
 | **Headroom** | page cache, bursts, a Day 4/5 container | **~4 GiB** | |
 

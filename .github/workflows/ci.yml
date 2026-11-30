@@ -75,7 +75,7 @@ jobs:
       - name: Every Kafka consumer group has partitions
         run: bash scripts/ci/stack.sh kafka-check
       # After e2e, so the metrics have real traffic: targets up, real metric/label names, alerts, Grafana dashboards.
-      - name: Observability (Prometheus targets, metric names, Grafana dashboards)
+      - name: Observability (Prometheus targets, metric names, Grafana dashboards, one trace per order)
         run: bash scripts/ci/stack.sh obs-check
       - name: Container status and logs
         if: failure()

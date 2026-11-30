@@ -27,6 +27,8 @@ final class FakeCatalog {
     private final Map<Long, Integer> stock = new ConcurrentHashMap<>();
     private final Map<Long, BigDecimal> prices = new ConcurrentHashMap<>();
     private volatile long delayMillis;
+    /** W3C trace context of the last request (OrderTracingIT): order-service must pass its trace on to catalog. */
+    private volatile String lastTraceparent;
     /** +1 on every reset(): a slow request from an earlier test must not change the next test's stock. */
     private final AtomicLong generation = new AtomicLong();
 
@@ -55,6 +57,10 @@ final class FakeCatalog {
         return stock.get(id);
     }
 
+    String lastTraceparent() {
+        return lastTraceparent;
+    }
+
     void delay(long millis) {
         delayMillis = millis;
     }
@@ -64,9 +70,11 @@ final class FakeCatalog {
         stock.clear();
         prices.clear();
         delayMillis = 0;
+        lastTraceparent = null;
     }
 
     private void handle(HttpExchange exchange) throws IOException {
+        lastTraceparent = exchange.getRequestHeaders().getFirst("traceparent");
         long startedIn = generation.get();
         if (delayMillis > 0) {
             sleep(delayMillis);

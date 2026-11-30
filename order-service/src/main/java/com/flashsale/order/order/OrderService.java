@@ -84,6 +84,9 @@ public class OrderService {
             throw e;
         }
         ordersPlaced.increment(); // after the commit: a rolled-back order is never counted
+        // One line per order: with traceId (+ correlationId, userId) in the JSON log it leads to the trace (step 4.2).
+        log.info("Order {} accepted: PENDING, {} item(s), total {}", saved.getId(), saved.getItems().size(),
+                saved.getTotalAmount());
         return OrderResponse.from(saved);
     }
 

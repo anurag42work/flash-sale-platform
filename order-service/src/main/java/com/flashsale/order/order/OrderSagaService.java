@@ -50,7 +50,12 @@ public class OrderSagaService {
     public void onPaymentCompleted(EventEnvelope<PaymentCompleted> event) {
         UUID orderId = event.data().orderId();
         tx.executeWithoutResult(status -> {
-            if (claim(event.eventId(), event.type()) && !confirmInTx(orderId)) {
+            if (!claim(event.eventId(), event.type())) {
+                return; // redelivery: already handled the first time
+            }
+            if (confirmInTx(orderId)) {
+                log.info("Order {} CONFIRMED", orderId);
+            } else {
                 log.warn("PaymentCompleted for order {} ignored: order not PENDING (or unknown)", orderId);
             }
         });
@@ -65,7 +70,9 @@ public class OrderSagaService {
                 return false; // redelivery: already handled (and counted) the first time
             }
             boolean changed = failInTx(orderId, reason);
-            if (!changed) {
+            if (changed) {
+                log.info("Order {} FAILED: {}", orderId, reason);
+            } else {
                 log.warn("PaymentFailed for order {} ignored: order not PENDING (or unknown)", orderId);
             }
             return changed;

@@ -1,6 +1,11 @@
 package com.flashsale.order.outbox;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.flashsale.common.tracing.OutboxTracing;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
@@ -22,24 +27,34 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <p>At-least-once: if the process dies after Kafka acked but before the commit, the row is still unsent and is
  * published again later. Consumers drop the duplicate by eventId.
+ *
+ * <p>Tracing (step 4.2): each event is sent inside a span that continues the trace stored with the row, so the HTTP
+ * request, this publish and the consumers are one trace. The gap between the request span and this span is the time
+ * the event waited in the outbox.
  */
 @Component
 public class OutboxRelay {
 
     private static final Logger log = LoggerFactory.getLogger(OutboxRelay.class);
     private static final int MAX_ERROR_LENGTH = 1000;
+    private static final TypeReference<Map<String, String>> HEADERS = new TypeReference<>() {
+    };
 
     private final JdbcClient jdbc;
     private final KafkaTemplate<String, String> kafka;
     private final TransactionTemplate tx;
     private final OutboxProperties properties;
+    private final OutboxTracing tracing;
+    private final ObjectMapper json;
 
     OutboxRelay(JdbcClient jdbc, KafkaTemplate<String, String> kafka, TransactionTemplate tx,
-            OutboxProperties properties) {
+            OutboxProperties properties, OutboxTracing tracing, ObjectMapper json) {
         this.jdbc = jdbc;
         this.kafka = kafka;
         this.tx = tx;
         this.properties = properties;
+        this.tracing = tracing;
+        this.json = json;
     }
 
     @Scheduled(fixedDelayString = "${outbox.poll-interval}")
@@ -51,7 +66,7 @@ public class OutboxRelay {
     public int relayBatch() {
         Integer sent = tx.execute(status -> {
             List<Row> rows = jdbc.sql("""
-                    SELECT id, aggregate_id, topic, payload::text AS payload
+                    SELECT id, aggregate_id, topic, payload::text AS payload, trace_headers::text AS trace_headers
                     FROM outbox
                     WHERE sent_at IS NULL
                     ORDER BY created_at
@@ -63,7 +78,7 @@ public class OutboxRelay {
                     .list();
             int published = 0;
             for (Row row : rows) {
-                try {
+                try (OutboxTracing.Scope ignored = tracing.continueTrace("outbox publish", traceHeaders(row))) {
                     // .get(): wait for the ack (acks=all) before marking the row sent.
                     kafka.send(row.topic(), row.aggregateId().toString(), row.payload())
                             .get(properties.sendTimeout().toMillis(), TimeUnit.MILLISECONDS);
@@ -86,6 +101,19 @@ public class OutboxRelay {
         return sent == null ? 0 : sent;
     }
 
+    private Map<String, String> traceHeaders(Row row) {
+        if (row.traceHeaders() == null) {
+            return Map.of();
+        }
+        try {
+            return json.readValue(row.traceHeaders(), HEADERS);
+        } catch (JsonProcessingException e) {
+            // Never block publishing over tracing: the event goes out in a new trace.
+            log.warn("Outbox event {}: unreadable trace headers, publishing in a new trace: {}", row.id(), e.toString());
+            return Map.of();
+        }
+    }
+
     private void recordFailure(Row row, Throwable error) {
         String message = String.valueOf(error);
         log.warn("Outbox event {} not published yet, will retry: {}", row.id(), message);
@@ -95,6 +123,6 @@ public class OutboxRelay {
                 .update();
     }
 
-    record Row(UUID id, UUID aggregateId, String topic, String payload) {
+    record Row(UUID id, UUID aggregateId, String topic, String payload, String traceHeaders) {
     }
 }
