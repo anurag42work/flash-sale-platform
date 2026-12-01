@@ -68,4 +68,4 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
 ## Deliberate (kept for incident demos)
 
 - [ ] Order list loads items lazily per order (N+1). → Incident 006, Day 4.
-- [ ] No index on `orders (user_id, created_at)`. → Incident 007, Day 4.
+- [x] No index on `orders (user_id, created_at)`. → Incident 007, Day 4. Done: V7, decision 018.

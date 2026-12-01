@@ -15,7 +15,7 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
     // Filters by owner in SQL, so another user's order is simply "not found".
     Optional<Order> findByIdAndUserId(UUID id, UUID userId);
 
-    // No index on (user_id, created_at) yet: deliberately slow at scale (incident 007).
+    // Served by idx_orders_user_id_created_at (V7, incident 007): page and count read only this user's entries.
     // Loads only the orders: a fetch join here would make Hibernate page in memory (incident 006).
     Page<Order> findByUserIdOrderByCreatedAtDesc(UUID userId, Pageable pageable);
 
