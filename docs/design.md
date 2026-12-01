@@ -66,7 +66,8 @@ Index for the stuck-order reconciliation job (step 2.6, V5): partial `orders (cr
 ### Deliberate omissions (for incident demos, documented so they are honest)
 
 - `orders (user_id, created_at DESC)` is intentionally **not** created. `GET /api/orders` (own orders,
-  paginated) will seq-scan as data grows; incident 007 measures it with `EXPLAIN ANALYZE` and adds it.
+  paginated) will seq-scan as data grows; incident 007 measures it with `EXPLAIN ANALYZE` and adds it
+  (done in step 4.4: `idx_orders_user_id_created_at`, V7).
 - `CHECK (inventory.available >= 0)` arrives with the incident 001 fix, not in V1.
 
 ## 3. Maven dependencies (Day 1)
@@ -99,7 +100,7 @@ Micrometer Prometheus + tracing (Day 4).
 | 3 | Money | `numeric(12,2)` + `BigDecimal` | `long` cents | Readable API vs simpler arithmetic |
 | 4 | Identity in catalog/order | Trust `X-User-Id` / `X-User-Roles` set by the gateway (internal network only) | Re-validate JWT per service | Less config/memory vs defence in depth |
 | 5 | Roles | Single `role` column | `user_roles` table | Multi-role not needed |
-| 6 | Index for incident 007 | Omit `orders(user_id, created_at)` deliberately | Add now | Keeps a real, measurable incident |
+| 6 | Index for incident 007 | Omit `orders(user_id, created_at)` deliberately | Add now | Keeps a real, measurable incident. **Added in step 4.4** (V7, decision 018) |
 | 7 | Migrations | One per feature/incident | All in V1 | Each fix is visible as a migration |
 | 8 | Tests | failsafe for `*IT` (containers), surefire for unit | Everything in surefire | Fast `./mvnw test` locally vs one plugin |
 | 9 | Gateway test downstream | JDK `com.sun.net.httpserver.HttpServer` | WireMock | No new library vs nicer API |
