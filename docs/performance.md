@@ -19,6 +19,11 @@ How to run: [runbook section 15](deploy/oracle-vm.md).
 | 2026-12-01 | 006 after | 200 | 194.6 | 524 ms | 2694 ms | 3714 ms | 0.00 | 97 | **FAILED** (p95). 1103 dropped. order-service Hikari pending up to ~190 (pool 10), server-side p95 1.6-2.3 s, gateway GC up to ~13 %. [JSON](../loadtest/results/2026-12-01-1705Z-order-list-200rps.json) |
 | 2026-12-01 | 006 after | 150 | 150.0 | 58 ms | 239 ms | 486 ms | 0.00 | 77 | All passed, 0 dropped, Hikari pending 0. [JSON](../loadtest/results/2026-12-01-1714Z-order-list-150rps.json) |
 | 2026-12-01 | 006 after (repeat) | 100 | 100.0 | 50 ms | 235 ms | 493 ms | 0.00 | 61 | Third run of the series (warm JVMs). Same VM CPU as the first after-run (59), p95 between the two earlier 100 RPS runs (147, 332). [JSON](../loadtest/results/2026-12-01-1721Z-order-list-100rps.json) |
+| 2026-12-01 | 007 after (index `orders(user_id, created_at)`) | 100 | 99.4 | 143 ms | 2357 ms | 8793 ms | 0.08 | – | **Doesn't count**: Docker Desktop was still running on the laptop, k6 short of RAM (16 timeouts of 60 s, 222 dropped). [JSON](../loadtest/results/2026-12-01-1904Z-order-list-100rps.json), [incident 007](incidents/007-missing-index.md) |
+| 2026-12-01 | 007 after | 100 | 100.0 | 42 ms | 52 ms | 120 ms | 0.00 | 45 | Docker closed. Order list p95 inside order-service ~10-20 ms, Hikari pending 0. [JSON](../loadtest/results/2026-12-01-1912Z-order-list-100rps.json) |
+| 2026-12-01 | 007 after | 150 | 150.0 | 43 ms | 62 ms | 151 ms | 0.00 | 54 | All passed, 0 dropped. [JSON](../loadtest/results/2026-12-01-1920Z-order-list-150rps.json) |
+| 2026-12-01 | 007 after | 200 | 200.1 | 47 ms | 273 ms | 716 ms | 0.00 | 66 | **Passed** (failed before the index: 194.6, p95 2694 ms, CPU 97 %). 10 dropped, order-service Hikari pending 0. [JSON](../loadtest/results/2026-12-01-1928Z-order-list-200rps.json) |
+| 2026-12-01 | 007 after | 300 | 299.6 | 61 ms | 1030 ms | 1662 ms | 0.00 | 89 | **FAILED** (p95). 132 dropped. Gateway p95 ~700-800 ms and GC up to ~9 %, order-service p95 ~120-180 ms, order Hikari pending spikes ~24 and ~50. [JSON](../loadtest/results/2026-12-01-1938Z-order-list-300rps.json) |
 
 (*) Not comparable with each other: 57 % at 50 RPS and 58 % at 100 RPS can't both be right for twice the load. The idle VM
 measured **21 %** (2026-12-01, `vmstat`, no load), and the 50 RPS sample probably caught part of k6's setup (200 BCrypt
@@ -64,6 +69,7 @@ The last step that passes is the capacity; the first one that fails shows **why*
 |---|---|---|---|
 | 2026-11-30 | between 100 (passes) and 200 (fails) | VM CPU 98 %, and catalog-service's DB pool becomes the queue | Analysis below |
 | 2026-12-01 | order list only (`order-list.js`), after fix 006: between 150 (passes) and 200 (fails) | VM CPU 97 %, order-service's DB pool becomes the queue (pending ~190) | [incident 006](incidents/006-n-plus-one.md), capacity section |
+| 2026-12-01 | order list only, after fix 007 (index): between 200 (passes) and 300 (fails) | VM CPU 89 %, the gateway becomes the slowest hop (p95 ~700-800 ms, GC ~9 %), order pool spikes again | [incident 007](incidents/007-missing-index.md), "The new bottleneck at 300 RPS" |
 
 ### Analysis of the 200 RPS run (2026-11-30, local 01:44-01:50)
 From the k6 result JSON and three Grafana screenshots over all four runs (Prometheus data; the service logs were gone
