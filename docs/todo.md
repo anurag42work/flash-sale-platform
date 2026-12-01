@@ -33,7 +33,8 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
   Alert on Redis being unreachable / limiter errors. → Day 4 (step 4.1).
 - [ ] **No alert when messages land on a DLT** (source: step 2.4). Add a metric (DLT end offsets or a counter in
   the recoverer) and a Grafana alert. → Day 4 (step 4.1).
-- [ ] **Every image build downloads Maven from Maven Central** (source: Deploy run 46474498562, 2026-11-30: all 5
+- [x] **Every image build downloads Maven from Maven Central** → **Done** (branch build/maven-image, 2026-12-02):
+  build stage `FROM maven:3.9.16-eclipse-temurin-21`, decision 011 section 9. (source: Deploy run 46474498562, 2026-11-30: all 5
   `publish` jobs failed on `wget: Failed to fetch .../apache-maven-3.9.16-bin.zip`; a re-run passed). The wrapper's
   download is the single point of failure of every deploy. Options: build stage `FROM maven:3.9.16-eclipse-temurin-21`
   (no wrapper download), or retry the download. → when it happens again. **Happened again:** Deploy run
@@ -72,7 +73,7 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
 ## Deliberate (kept for incident demos)
 
 - [ ] Order list loads items lazily per order (N+1). → Incident 006, Day 4.
-- [ ] **Image build: `./mvnw` step fails on GitHub runners** (CI run 46713250807, 2026-12-01, PR #32: `stack` job,
+- [x] **Image build: `./mvnw` step fails on GitHub runners** → **Done** with the entry above (no `./mvnw` in images). (CI run 46713250807, 2026-12-01, PR #32: `stack` job,
   auth-service image build fails ~13 s in on the Dockerfile `RUN ... ./mvnw` step; the log has no wget line, so the
   cause is not proven, but it is the same step as the Maven download failures in the Deploy runs). Third time in one
   day, now in CI too. Fix candidate: `build/maven-image` (see the Maven Central entry above).

@@ -128,3 +128,23 @@ broker defaults. A consumer that starts before the producer has created its topi
 request created it). With auto-create off it has to wait until the producer creates the topic. On the VM the topics
 already exist in the `kafkadata` volume. **Not yet verified:** a fresh volume, i.e. that every consumer group gets
 its partitions once the producers have started. Check it with `kafka-consumer-groups.sh --describe --all-groups`.
+
+## 9. Build stage: `maven:3.9.16-eclipse-temurin-21` (chosen, step 4.4) vs `eclipse-temurin:21-jdk` + `./mvnw`
+**Why it changed:** with `./mvnw`, every image build first downloaded Maven 3.9.16 from Maven Central with `wget`.
+On GitHub runners that download failed on 2026-11-30 (Deploy 46474498562) and three times on 2026-12-01 (Deploy
+46684969577 twice, CI 46713250807 `stack` job); each time a re-run passed. From the laptop the same URL and the same
+base image downloaded fine (HTTP 200), so the cause is on the runner/Maven Central side and not under our control.
+Maven's own dependency downloads in the same builds never failed.
+
+**Now:** the build stage starts `FROM maven:3.9.16-eclipse-temurin-21` and runs `mvn`. Maven is in the image, so the
+`wget` step and the `unzip` install (only needed for the wrapper's zip) are gone. Checked before the change: the tag
+has linux/amd64 (runners, laptop) and linux/arm64 (VM builds via `manual-deploy.sh`); `mvn -v` in it shows Maven
+3.9.16 and Java 21 (Temurin 21.0.12.1). An order-service image built from it starts Spring Boot, Tomcat, Hikari
+and Flyway (stopped only at the missing database, as expected without one). The runtime stage is unchanged.
+
+**Alternative:** keep `./mvnw` and retry the download (e.g. 3 attempts) → smaller change, but every build still
+depends on that download, and if the runners' requests are refused the retries fail the same way.
+
+**Trade-off:** the Maven version lives in two places: the image tag here and `.mvn/wrapper/maven-wrapper.properties`
+(laptop, CI's test job). Both files carry a "keep in step" comment. The image is pulled from Docker Hub instead,
+which every build already depends on (the `eclipse-temurin` images).
