@@ -597,6 +597,13 @@ k6 run -e BASE_URL=https://<DOMAIN> -e RPS=<RPS> loadtest/baseline.js
 First it prints `setup: 200 users logged in, 500 LOAD- product ids, ... pages` (registration takes ~30-60 s), then a
 progress line starting with `baseline`.
 
+Other scripts use the same steps, with their name in 6a:
+
+| Script | What it measures | Setup | Progress line | Hold |
+|---|---|---|---|---|
+| `loadtest/baseline.js` | the mix (step 4.3) | 200 users | `baseline` | 5 min |
+| `loadtest/order-list.js` | only `GET /api/orders?size=20` (incident 006) | 50 users x 20 orders, ~1-2 min | `orderList` | 3 min: in 6b use `vmstat 5 37` instead of `vmstat 5 61` |
+
 **6b (VM-2):** as soon as the `baseline` progress line appears on the laptop, start the CPU measurement. It waits 60 s
 (the ramp) and then measures the 5-minute hold; it prints one line at the end:
 ```bash
