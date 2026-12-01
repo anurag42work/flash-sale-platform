@@ -105,11 +105,17 @@ public class OrderService {
                 .orElseThrow(OrderNotFoundException::new);
     }
 
-    /** Note: items load lazily, one query per order on the page (N+1, incident 006 on Day 4). */
+    /**
+     * Three statements for any page size: page, count, and the items of the whole page (incident 006). Without
+     * {@code fetchItems} the mapping loaded each order's items lazily, one query per order (N+1).
+     */
     @Transactional(readOnly = true)
     public PageResponse<OrderResponse> list(UUID userId, int page, int size) {
-        Page<OrderResponse> result = orders.findByUserIdOrderByCreatedAtDesc(userId, PageRequest.of(page, size))
-                .map(OrderResponse::from);
+        Page<Order> found = orders.findByUserIdOrderByCreatedAtDesc(userId, PageRequest.of(page, size));
+        if (found.hasContent()) {
+            orders.fetchItems(found.map(Order::getId).getContent());
+        }
+        Page<OrderResponse> result = found.map(OrderResponse::from);
         return new PageResponse<>(result.getContent(), result.getNumber(), result.getSize(),
                 result.getTotalElements(), result.getTotalPages());
     }
