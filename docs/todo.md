@@ -72,4 +72,8 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
 ## Deliberate (kept for incident demos)
 
 - [ ] Order list loads items lazily per order (N+1). → Incident 006, Day 4.
+- [ ] **Image build: `./mvnw` step fails on GitHub runners** (CI run 46713250807, 2026-12-01, PR #32: `stack` job,
+  auth-service image build fails ~13 s in on the Dockerfile `RUN ... ./mvnw` step; the log has no wget line, so the
+  cause is not proven, but it is the same step as the Maven download failures in the Deploy runs). Third time in one
+  day, now in CI too. Fix candidate: `build/maven-image` (see the Maven Central entry above).
 - [x] No index on `orders (user_id, created_at)`. → Incident 007, Day 4. Done: V7, decision 018.

@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Reproduced (commit 1). Fixed in commit 2 (V7 index); VM after-measurements pending |
+| Status | Fixed (PR #32, 2026-12-01). VM: queries 1.6 ms → 0.1-0.15 ms; order list passes 200 RPS (was failing), breaks between 200 and 300 |
 | Service | order-service, `GET /api/orders` → `OrderRepository.findByUserIdOrderByCreatedAtDesc` (page + count query) |
 | Branch | `incident/007-missing-index` |
 | Test | `order-service/src/test/java/com/flashsale/order/OrderListQueryPlanIT.java` |
@@ -98,13 +98,56 @@ Aggregate  (cost=311.00..311.01 rows=1 width=8)
 The page query has no Sort any more (the index returns the rows in date order) and stops after 20 entries; the count
 reads only this user's entries. Planner cost of the page: 1196 → 75 (an estimate, not time).
 
+**Plan on the VM after the fix:** `Bitmap Index Scan on idx_orders_user_id_created_at` → `Bitmap Heap Scan` →
+`Sort` (20 rows, quicksort 27 kB) → `Limit`, not the test's `Index Scan Backward`. The planner chooses by
+statistics: load-test users have ~20 orders, so fetching them all and sorting 20 rows is as cheap as walking the
+index in order; the test's users have 100. Both read only this user's rows.
+
 ## Before / after
 | Measure | Before | After |
 |---|---|---|
 | Plan, page query (test) | Seq Scan + Sort | Index Scan Backward, no Sort |
 | Plan, count query (test) | Seq Scan | Bitmap Index Scan |
-| VM page query: time / pages | 1.700 ms / 278 | _`explain-queries.sh` after deploy_ |
-| VM count query: time / pages | 1.553 ms / 278 | _after deploy_ |
-| VM migration time (Flyway log) | – | _after deploy_ |
-| `order-list.js` 200 RPS: achieved, p95, VM CPU, order Hikari pending | 194.6, 2694 ms, 97 %, ~190 (incident 006 run) | _after deploy_ |
-| `order-list.js` 100 RPS: VM CPU, server-side p95 | 59-61 %, ~10-40 ms (incident 006 runs) | _after deploy_ |
+| VM page query: time / pages | 1.700 ms / 278 | **0.148 ms / 14** (Bitmap Index Scan + Sort of 20 rows) |
+| VM count query: time / pages | 1.553 ms / 278 | **0.102 ms / 14** (Bitmap Index Scan) |
+| VM migration V7 (Flyway log) | – | 0.194 s (20 986 rows), order-service started normally |
+| Index size | – | ~850 kB (indexes 1 152 → 2 000 kB) |
+| Full scans of `orders` during ~95 000 list requests | – | **0** (`seq_scan` 313 700 → 313 701: +1 = the script's own lookup) |
+| `order-list.js` 100 RPS: p50/p95/p99, VM CPU | 50/147-332/252-650 ms, 59-67 % (three runs) | **42/52/120 ms, 45 %** |
+| `order-list.js` 150 RPS: p50/p95/p99, VM CPU | 58/239/486 ms, 77 % | **43/62/151 ms, 54 %** |
+| `order-list.js` 200 RPS: achieved, p95, VM CPU, order Hikari pending | 194.6 (FAILED), 2694 ms, 97 %, ~190 | **200.1 (passed), 273 ms, 66 %, 0** |
+| `order-list.js` 300 RPS | – | 299.6, p95 1030 ms, **FAILED**, VM CPU 89 % |
+
+### After runs on the VM (2026-12-01 UTC, main with PR #32)
+Order of runs: 100, 150, 200, 300 RPS (screenshots `docs/img/007-after-100-150-200-300rps-*.png`). Raw data
+`loadtest/results/2026-12-01-1912Z-...-100rps.json`, `1920Z-...-150rps`, `1928Z-...-200rps`, `1938Z-...-300rps`.
+
+**An earlier 100 RPS run (finished 19:04 UTC) failed** and is not in the table: p50 143 ms, p95 2357 ms, p99 8793 ms,
+max 60 s (k6's request timeout), 16 failed requests, 222 dropped, threshold FAILED
+(`loadtest/results/2026-12-01-1904Z-order-list-100rps.json`). The Grafana screenshots start just after it, so there
+is no server-side view of it. **Cause: the load generator.** Docker Desktop was still running on the laptop (it had
+been started for the tests and takes up to 3 GB of the 8 GB RAM), so k6 couldn't keep up; the run doesn't count. The
+repeat 8 minutes later on the same deploy, with Docker closed, passed with p95 52 ms.
+
+Grafana, 100/150/200 RPS: order list p95 inside order-service ~10-20 ms, order-service Hikari active 0-3 and
+**pending 0** (at 200 RPS before the fix: ~190), CPU order-service ~11/16/21 % and gateway ~14/19/25 %.
+
+**Conclusion:**
+- The index removed the full scans: per request ~3.3 ms → ~0.25 ms in Postgres for the two statements, 278 → 14
+  pages each, and zero full scans of `orders` during the load tests.
+- At the same load the VM uses much less CPU (100 RPS: 59-67 % → 45 %; 150: 77 → 54 %; 200: 97 → 66 %), and the
+  order-service pool no longer queues. **The order list's breaking point moved from 150-200 RPS to 200-300 RPS.**
+- Unlike incident 006, latency improved clearly and repeatably: 100 RPS p95 52 ms vs 147-332 ms before, 150 RPS
+  62 vs 239 ms, 200 RPS 273 vs 2694 ms.
+
+### The new bottleneck at 300 RPS
+VM CPU 89 %; the gateway is the slowest part now: gateway p95 ~700-800 ms and p99 up to ~1.2 s while order-service's
+own p95 for the order list is ~120-180 ms. Gateway CPU ~35 % and GC up to ~9 % of the time (order-service ~33 % CPU,
+GC ~3.5 %). order-service Hikari pending spikes to ~24 and ~50 for single samples: the pool is close to its limit
+again (incident 008 is about pool sizing). Every request also passes JWT validation and a rate-limit call to Redis in
+the gateway before it reaches order-service.
+
+### Lesson
+The failed first 100 RPS run shows why runbook 15 says "close Docker Desktop, `wsl --shutdown`" before a run: with
+the load generator short of memory the result is about the laptop, not the system. Its signs: 60 s timeouts and
+dropped iterations while the services look idle.
