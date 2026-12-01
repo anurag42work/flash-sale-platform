@@ -12,6 +12,13 @@ How to run: [runbook section 15](deploy/oracle-vm.md).
 | 2026-11-30 | baseline | 100 | 100.0 | 43 ms | 61 ms | 161 ms | 0.00 | – | First 100 RPS run, CPU not measured. [JSON](../loadtest/results/2026-11-30-1942Z-baseline-100rps.json) |
 | 2026-11-30 | baseline (repeat) | 100 | 100.0 | 42 ms | 59 ms | 111 ms | 0.00 | 58* | All thresholds passed, 0 dropped. Orders p95 74 ms. Same as the first run within 2 ms at p95. [JSON](../loadtest/results/2026-11-30-1955Z-baseline-100rps.json) |
 | 2026-11-30 | baseline | 200 | 185.2 | 1120 ms | 3302 ms | 4842 ms | 0.32 | 98 | **FAILED** (p95 of every type, order errors 3.23 %). 4990 dropped iterations: all 400 VUs waiting. Max 10.3 s. [JSON](../loadtest/results/2026-11-30-2020Z-baseline-200rps.json) |
+| 2026-12-01 | 006 before (`order-list.js`, main 6711d4f) | 50 | 50.0 | 52 ms | 244 ms | 420 ms | 0.00 | 50 | Only `GET /api/orders?size=20` (22 SQL/request). First run after a redeploy: cold JVMs in the first ~1.5 min. [JSON](../loadtest/results/2026-12-01-1345Z-order-list-50rps.json), [incident 006](incidents/006-n-plus-one.md) |
+| 2026-12-01 | 006 before | 100 | 100.0 | 50 ms | 147 ms | 252 ms | 0.00 | 67 | Hikari pending 0, order-service CPU ~17-19 %. [JSON](../loadtest/results/2026-12-01-1356Z-order-list-100rps.json) |
+| 2026-12-01 | 006 after (fix: 3 SQL/request) | 50 | 49.9 | 50 ms | 153 ms | 443 ms | 0.00 | 47 | 17 dropped (k6 needed 67 VUs: a slow moment around the end of the hold). [JSON](../loadtest/results/2026-12-01-1636Z-order-list-50rps.json) |
+| 2026-12-01 | 006 after | 100 | 100.0 | 54 ms | 332 ms | 650 ms | 0.00 | 59 | order-service CPU ~12 %; tail from short slow moments during the hold + one Hikari spike (10 active, 13 pending) near the end, cause not found. Not a clean comparison for p95/p99, see incident 006. [JSON](../loadtest/results/2026-12-01-1652Z-order-list-100rps.json) |
+| 2026-12-01 | 006 after | 200 | 194.6 | 524 ms | 2694 ms | 3714 ms | 0.00 | 97 | **FAILED** (p95). 1103 dropped. order-service Hikari pending up to ~190 (pool 10), server-side p95 1.6-2.3 s, gateway GC up to ~13 %. [JSON](../loadtest/results/2026-12-01-1705Z-order-list-200rps.json) |
+| 2026-12-01 | 006 after | 150 | 150.0 | 58 ms | 239 ms | 486 ms | 0.00 | 77 | All passed, 0 dropped, Hikari pending 0. [JSON](../loadtest/results/2026-12-01-1714Z-order-list-150rps.json) |
+| 2026-12-01 | 006 after (repeat) | 100 | 100.0 | 50 ms | 235 ms | 493 ms | 0.00 | 61 | Third run of the series (warm JVMs). Same VM CPU as the first after-run (59), p95 between the two earlier 100 RPS runs (147, 332). [JSON](../loadtest/results/2026-12-01-1721Z-order-list-100rps.json) |
 
 (*) Not comparable with each other: 57 % at 50 RPS and 58 % at 100 RPS can't both be right for twice the load. The idle VM
 measured **21 %** (2026-12-01, `vmstat`, no load), and the 50 RPS sample probably caught part of k6's setup (200 BCrypt
@@ -56,6 +63,7 @@ The last step that passes is the capacity; the first one that fails shows **why*
 | Date | Breaking step (RPS) | First symptom | Evidence |
 |---|---|---|---|
 | 2026-11-30 | between 100 (passes) and 200 (fails) | VM CPU 98 %, and catalog-service's DB pool becomes the queue | Analysis below |
+| 2026-12-01 | order list only (`order-list.js`), after fix 006: between 150 (passes) and 200 (fails) | VM CPU 97 %, order-service's DB pool becomes the queue (pending ~190) | [incident 006](incidents/006-n-plus-one.md), capacity section |
 
 ### Analysis of the 200 RPS run (2026-11-30, local 01:44-01:50)
 From the k6 result JSON and three Grafana screenshots over all four runs (Prometheus data; the service logs were gone

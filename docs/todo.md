@@ -36,7 +36,11 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
 - [ ] **Every image build downloads Maven from Maven Central** (source: Deploy run 46474498562, 2026-11-30: all 5
   `publish` jobs failed on `wget: Failed to fetch .../apache-maven-3.9.16-bin.zip`; a re-run passed). The wrapper's
   download is the single point of failure of every deploy. Options: build stage `FROM maven:3.9.16-eclipse-temurin-21`
-  (no wrapper download), or retry the download. → when it happens again.
+  (no wrapper download), or retry the download. → when it happens again. **Happened again:** Deploy run
+  46684969577 (2026-12-01, merge of PR #30): same error 0.16 s into the catalog `publish` build, the other 4 cancelled; first re-run: all 5 failed the
+  same way; second re-run passed. Same image downloads fine from the laptop (HTTP 200), so likely the runner IPs or
+  the wget client being refused (not proven: the wrapper runs wget quietly). Planned fix (user postponed):
+  `FROM maven:3.9.16-eclipse-temurin-21` build stage.
 - [ ] **Login brute-force protection is weaker during a load-test window** (source: step 4.3). The raised
   `RATE_LIMIT_LOGIN_*` values apply to every client, not only k6. Keep windows short, remove them right after
   (runbook 15). A client allow-list would avoid it, at the cost of a bypass in the gateway.
