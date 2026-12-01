@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Reproduced (step 4.4, commit 1). Fixed in commit 2; "after" load test pending |
+| Status | Fixed (PR #30, 2026-12-01). Before/after measured: 22 → 3 statements, less CPU, latency unchanged at this load |
 | Service | order-service, `GET /api/orders` → `OrderService.list` → `OrderResponse.from` |
 | Branch | `incident/006-n-plus-one` |
 | Tests | `order-service/src/test/java/com/flashsale/order/OrderListQueryCountIT.java`, `catalog-service/src/test/java/com/flashsale/catalog/ProductListQueryCountIT.java` |
@@ -90,8 +90,53 @@ tied to the page size).
 | Measure | Before | After |
 |---|---|---|
 | SQL statements, `GET /api/orders?size=20` (`OrderListQueryCountIT`, laptop, 2026-12-01) | 22 | **3** |
-| 50 RPS: p50 / p95 / p99, errors | 52 / 244 / 420 ms, 0.00 % | _from the after run_ |
-| 50 RPS: VM CPU busy | 50 % | _from the after run_ |
-| 100 RPS: p50 / p95 / p99, errors | 50 / 147 / 252 ms, 0.00 % | _from the after run_ |
-| 100 RPS: VM CPU busy | 67 % | _from the after run_ |
-| order-service CPU / Hikari active (Grafana, 100 RPS) | ~17-19 % / 1-3 | _from the after run_ |
+| 50 RPS: p50 / p95 / p99, errors | 52 / 244 / 420 ms, 0.00 % | 50 / 153 / 443 ms, 0.00 % (17 dropped) |
+| 50 RPS: VM CPU busy | 50 % | 47 % |
+| 100 RPS: p50 / p95 / p99, errors | 50 / 147 / 252 ms, 0.00 % | 54 / 332 / 650 ms, 0.00 % |
+| 100 RPS: VM CPU busy | 67 % | 59 % |
+| order-service CPU in the hold (Grafana, 100 RPS) | ~17-19 % | ~12 % |
+| order-service `GET /api/orders` p95, server side (Grafana) | ~15-45 ms | ~10-40 ms |
+| order-service Hikari (100 RPS) | active 1-3, pending 0 | active 0-2, pending 0, except **one sample near the end: 10 active, 13 pending** |
+
+After runs: 2026-12-01 UTC, VM on the merge of PR #30, same steps and order (redeploy, 50, then 100). Raw data
+`loadtest/results/2026-12-01-1636Z-order-list-50rps.json`, `...-1652Z-order-list-100rps.json`; screenshots
+`docs/img/006-after-<50|100>rps-*.png`.
+
+**Conclusion (what was measured, not what was hoped):**
+- **Proven:** 22 → 3 SQL statements per page (test). At 100 RPS that is ~2 200 → ~300 statements/s.
+- **Visible in the load test:** less CPU. order-service ~17-19 % → ~12 % of its CPUs at 100 RPS (Grafana), VM CPU busy
+  67 → 59 % at 100 RPS and 50 → 47 % at 50 RPS.
+- **Not visible: latency.** The server-side p95 of the order list was already ~15-45 ms and stays in the same range.
+  The end-to-end k6 percentiles are dominated by things other than this query: warm-up after the redeploy, the
+  internet path, and short slow moments. The 100 RPS after-run p95 (332 ms) is **worse** than before (147 ms)
+  because of short slow moments in the hold (gateway/order p99 up to ~100-150 ms in Grafana) and a Hikari spike
+  near the end (10 active, 13 waiting, one sample). The fix makes each request do less database work, so it can't
+  cause that; the cause is open (candidates: a VM/Postgres stall, a GC pause, a scheduled job). k6 runs of 3 minutes
+  vary more between runs than this fix changes latency.
+- **Repeat of 100 RPS** (third run of a 200 → 150 → 100 series, warm JVMs): p50/p95/p99 50 / 235 / 493 ms, VM CPU
+  61 %. So three 100 RPS runs gave p95 147 (before), 332 and 235 ms (after): the run-to-run spread is far bigger than
+  any latency effect of the fix, while VM CPU is stable (67 before; 59 and 61 after). Inside the services the
+  order list stays at tens of ms (Grafana), so most of k6's tail is outside them (internet path, Nginx/TLS, laptop).
+  For latency claims use the server-side p95 from Grafana; k6 end-to-end numbers only for capacity.
+- So at this load, N+1 cost CPU, not latency. It would matter for latency with a remote database (one network round
+  trip per query), larger pages, or a CPU-bound VM (the 200 RPS baseline was at 98 % CPU).
+
+## Capacity of the order list after the fix (2026-12-01)
+Runs in this order: 200, 150, 100 RPS (screenshots `docs/img/006-after-200-150-100rps-*.png`,
+`006-after-gc-last-hour.png`).
+
+| Target | Achieved | Dropped | p50 / p95 / p99 | VM CPU | Result |
+|---|---|---|---|---|---|
+| 200 | 194.6 | 1103 | 524 / 2694 / 3714 ms | 97 % | **FAILED** (p95 threshold) |
+| 150 | 150.0 | 0 | 58 / 239 / 486 ms | 77 % | passed |
+| 100 | 100.0 | 0 | 50 / 235 / 493 ms | 61 % | passed |
+
+At 200 RPS (Grafana): the VM CPU is full (97 %), **order-service Hikari pending up to ~190** (pool of 10; ~190 =
+nearly all of Tomcat's 200 request threads waiting for a connection), order-list p95 inside order-service 1.6-2.3 s,
+gateway GC up to ~13 % of the time. Same shape as the catalog pool in the 4.3 baseline at 200 RPS.
+
+Breaking point of the order list: between 150 (passes) and 200 RPS (fails), on CPU with the DB pool as the queue.
+Each request still runs the page query and a `count(*)` on `orders` filtered by `user_id`, and there is **no index
+on `orders(user_id, created_at)`** (left out on purpose for incident 007): both are full scans of a table that
+every load-test run makes bigger. That work runs in Postgres, which the per-JVM CPU chart doesn't show. Incident 007
+starts from here: `EXPLAIN ANALYZE` of both queries on the VM, then the index, then the same 200 RPS run.
