@@ -10,18 +10,18 @@
 # linux/arm64 on an amd64 machine (laptop, GitHub runner) needs no QEMU and costs seconds, not a slow emulated Maven.
 
 # ---- build: compile one module (and the modules it needs, e.g. common-lib), then split the jar into layers ----
-FROM --platform=$BUILDPLATFORM eclipse-temurin:21-jdk AS build
-# unzip: without it ./mvnw downloads the Maven .tar.gz instead of the .zip, and the pinned SHA-256 in
-# .mvn/wrapper/maven-wrapper.properties (the zip's) no longer matches -> "Failed to validate Maven distribution".
-RUN apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/*
+# Maven comes with the image (step 4.4, build/maven-image). Before, ./mvnw downloaded Maven from Maven Central in
+# every build, and that wget failed on GitHub runners 3 times on 2026-12-01 (decision 011 section 9).
+# Keep the version in step with .mvn/wrapper/maven-wrapper.properties (laptop + CI tests use the wrapper).
+FROM --platform=$BUILDPLATFORM maven:3.9.16-eclipse-temurin-21 AS build
 ARG SERVICE
 WORKDIR /src
 COPY . .
-# The cache mount keeps ~/.m2 (dependencies + the Maven download) between builds, so the 2nd..5th service
-# build doesn't download everything again. It is not part of the image.
+# The cache mount keeps ~/.m2 (the dependencies) between builds, so the 2nd..5th service build doesn't download
+# everything again. It is not part of the image.
 RUN --mount=type=cache,target=/root/.m2 \
     test -n "$SERVICE" || { echo "build arg SERVICE is required" >&2; exit 1; }; \
-    sh ./mvnw -q -B -pl "$SERVICE" -am -DskipTests package \
+    mvn -q -B -pl "$SERVICE" -am -DskipTests package \
  && cp "$(ls "$SERVICE"/target/"$SERVICE"-*.jar | grep -v '\.original$' | head -n 1)" /app.jar
 # Spring Boot layered jar -> 4 folders, from "changes almost never" to "changes every commit":
 #   dependencies (third-party jars), spring-boot-loader, snapshot-dependencies (our common-lib), application (our code)
