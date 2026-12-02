@@ -9,7 +9,13 @@ spring:
     username: ${DB_USERNAME:catalog_user}
     password: ${DB_PASSWORD}
     hikari:
+      # 10 stays (incident 008, decision 019): Postgres shares the VM's 2 cores, more connections add contention.
       maximum-pool-size: ${DB_POOL_SIZE:10}
+      # Wait at most 2 s for a free connection, then fail (-> 503 + Retry-After). Hikari's default is 30 s: in the
+      # 4.3 baseline 190 threads queued for 10 connections, up to 7.2 s each.
+      connection-timeout: ${DB_CONNECTION_TIMEOUT_MS:2000}
+      # Log a warning with the borrower's stack trace when a connection is held longer than 10 s: a long transaction.
+      leak-detection-threshold: ${DB_LEAK_DETECTION_MS:10000}
   jpa:
     # Keep DB connections out of the view layer; transactions end in the service layer.
     open-in-view: false

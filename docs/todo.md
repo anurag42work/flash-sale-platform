@@ -26,6 +26,10 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
 
 ## Medium
 
+- [ ] **Idempotency key stuck `IN_PROGRESS` after a busy-pool failure** (source: incident 008). If `release()` or
+  `complete()` finds no connection (2 s), the key stays `IN_PROGRESS` until the 24 h cleanup; a retry with the same key
+  gets 409. No duplicate order, but the client never gets the stored 202 when the order did commit. Fix: claim-row
+  lease (`updated_at` older than N minutes = reclaimable) and store the response in the order transaction. → Continuation plan.
 - [ ] **Gateway returns 500 when a downstream service is down** (connection refused) and has no circuit breaker.
   Timeouts are done (2.9: connect 2 s, response 15 s → 504). Still: map refused connections to a 503 ProblemDetail and add
   Spring Cloud CircuitBreaker per route. → Day 3.
@@ -51,6 +55,9 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
 
 ## Low
 
+- [ ] **`OrderFlowIT.slowCatalogReturns503AfterTheReadTimeout` is timing-flaky** (source: incident 008, 2026-12-02). Read
+  timeout 500 ms, assert < 1500 ms; one run took 1618 ms while 15 IT classes ran on the laptop, then passed 2 of 2 alone.
+  Fix: measure from the server side or widen the margin (catalog delay 3 s, assert < 2.5 s). → Next test touch-up.
 - [ ] **Sent outbox rows and `processed_events` are never deleted** (source: steps 2.2, 2.3, Day 2 review). One daily cleanup per
   service: `DELETE FROM outbox WHERE sent_at < now() - 7 days` and `DELETE FROM processed_events WHERE processed_at < now() - 7 days`.
   7 days must stay longer than any redelivery (DLT replays included), or a late duplicate is processed again. → Day 4 tuning.
