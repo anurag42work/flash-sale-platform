@@ -35,8 +35,8 @@ import org.springframework.test.annotation.DirtiesContext;
 class PoolSaturationIT {
 
     private static final int POOL_SIZE = 2;
-    /** Connection wait (2 s) + a margin for the request itself. */
-    private static final long MAX_MILLIS = 3000;
+    /** Connection wait (2 s) + margin for a cold first request on a busy laptop / CI runner (measured 2.3-2.5 s). */
+    private static final long MAX_MILLIS = 4000;
     /** The client gives up here, so a failing run does not wait for Hikari's 30 s. */
     private static final Duration CLIENT_TIMEOUT = Duration.ofSeconds(6);
 
