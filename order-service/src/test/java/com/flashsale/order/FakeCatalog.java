@@ -97,16 +97,24 @@ final class FakeCatalog {
             return;
         }
         if (path.group(2).equals("release")) {
-            int now = stock.merge(id, qty, Integer::sum);
+            int now;
+            synchronized (stock) { // same lock as reserve, so a release can't slip between its read and write
+                now = stock.merge(id, qty, Integer::sum);
+            }
             respond(exchange, 200, "{\"productId\":" + id + ",\"available\":" + now + "}");
             return;
         }
-        int available = stock.get(id);
+        int available;
+        synchronized (stock) { // check + decrement as one step: concurrent reserves (incident 008 guard) lost updates
+            available = stock.get(id);
+            if (available >= qty) {
+                stock.put(id, available - qty);
+            }
+        }
         if (available < qty) {
             respond(exchange, 409, "{\"status\":409,\"code\":\"OUT_OF_STOCK\"}");
             return;
         }
-        stock.put(id, available - qty);
         respond(exchange, 200, "{\"productId\":" + id + ",\"quantity\":" + qty + ",\"unitPrice\":" + prices.get(id)
                 + ",\"remaining\":" + (available - qty) + "}");
     }
