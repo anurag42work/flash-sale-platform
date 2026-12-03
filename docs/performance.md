@@ -24,11 +24,28 @@ How to run: [runbook section 15](deploy/oracle-vm.md).
 | 2026-12-01 | 007 after | 150 | 150.0 | 43 ms | 62 ms | 151 ms | 0.00 | 54 | All passed, 0 dropped. [JSON](../loadtest/results/2026-12-01-1920Z-order-list-150rps.json) |
 | 2026-12-01 | 007 after | 200 | 200.1 | 47 ms | 273 ms | 716 ms | 0.00 | 66 | **Passed** (failed before the index: 194.6, p95 2694 ms, CPU 97 %). 10 dropped, order-service Hikari pending 0. [JSON](../loadtest/results/2026-12-01-1928Z-order-list-200rps.json) |
 | 2026-12-01 | 007 after | 300 | 299.6 | 61 ms | 1030 ms | 1662 ms | 0.00 | 89 | **FAILED** (p95). 132 dropped. Gateway p95 ~700-800 ms and GC up to ~9 %, order-service p95 ~120-180 ms, order Hikari pending spikes ~24 and ~50. [JSON](../loadtest/results/2026-12-01-1938Z-order-list-300rps.json) |
+| 2026-12-02 | 008 after (`6eb4c79`: 2 s pool wait, 503 `SERVICE_BUSY`) | 300 | – | – | – | – | – | – | **Doesn't count**: k6 setup failed (register 429, the gateway still had the production limits). [JSON](../loadtest/results/2026-12-02-1525Z-order-list-300rps.json), [incident 008](incidents/008-pool-exhaustion.md) |
+| 2026-12-02 | 008 after | 300 | 272.8 | 880 ms | 2514 ms | 3664 ms | 0.06 | 96 | **FAILED** (p95). 6021 dropped. Order pool pending 75, 29 timeouts, wait max 2.05 s, held avg 23 ms. Slower than 12-01 (1030 ms): the 12-03 A/B check found the VM, not the code. [JSON](../loadtest/results/2026-12-02-1540Z-order-list-300rps.json) |
+| 2026-12-02 | 008 after (`baseline.js`) | 200 | 191.3 | 603 ms | 2977 ms | 3859 ms | 6.71 | – | **FAILED**. 2685 dropped, CPU not measured. Catalog pending 191, 4138 timeouts, **wait max 2.69 s (before: 7.21 s)**. All errors 503: gateway 503 × 4431, 0 × 500. [JSON](../loadtest/results/2026-12-02-1551Z-baseline-200rps.json) |
+| 2026-12-02 | 008 after (`baseline.js`, repeat) | 200 | 199.6 | 63 ms | 718 ms | 1597 ms | 0.46 | 92 | **FAILED**. 147 dropped. Catalog pending 190, 310 timeouts, wait max 2.31 s, held avg 23 ms (run 1: 44 ms, same load, reason not found). [JSON](../loadtest/results/2026-12-02-1602Z-baseline-200rps.json) |
+| 2026-12-02 | 008 after | 200 | 200.1 | 45 ms | 76 ms | 124 ms | 0.00 | 76 | Passed, 0 dropped. Order pool pending 0, held avg 4.6 ms. [JSON](../loadtest/results/2026-12-02-1619Z-order-list-200rps.json) |
+| 2026-12-02 | 008 after (warm repeat) | 300 | 274.3 | 942 ms | 2437 ms | 3777 ms | 0.17 | 97 | **FAILED**. 5072 dropped. Pending 86, 105 timeouts (= the 503s), wait max 2.09 s, held avg 25 ms. [JSON](../loadtest/results/2026-12-02-1626Z-order-list-300rps.json) |
+| 2026-12-03 | A/B: rollback to `a3a55fb` (before 008) | 200 | 200.3 | 45 ms | 262 ms | 598 ms | 0.00 | – | Warm-up on cold containers, CPU not read: not compared. Latencies are all requests (setup included). [JSON](../loadtest/results/2026-12-03-0806Z-order-list-200rps.json) |
+| 2026-12-03 | A/B: `a3a55fb` | 200 | 200.1 | 43 ms | 68 ms | 244 ms | 0.00 | 68 | Passed, 0 dropped. Pending 0, held avg 2.8 ms. [JSON](../loadtest/results/2026-12-03-0814Z-order-list-200rps.json) |
+| 2026-12-03 | A/B: `a3a55fb` | 300 | 301.2 | 103 ms | 1276 ms | 2119 ms | 0.00 | 91 | **FAILED** (p95). 372 dropped. Pending 46, wait max 2.83 s, 0 timeouts (30 s limit), held avg 14.8 ms. [JSON](../loadtest/results/2026-12-03-0823Z-order-list-300rps.json) |
+| 2026-12-03 | A/B: `6eb4c79`, leak detection off | 200 | 200.3 | 45 ms | 197 ms | 1441 ms | 0.00 | 74 | First run after the containers were recreated (cold). 142 dropped. [JSON](../loadtest/results/2026-12-03-0848Z-order-list-200rps.json) |
+| 2026-12-03 | A/B: `6eb4c79`, leak detection off | 300 | 296.0 | 75 ms | 1372 ms | 2224 ms | 0.00 | 92 | **FAILED** (p95). 737 dropped. Pending 31, wait max 1.10 s, 0 timeouts, held avg 13.7 ms. [JSON](../loadtest/results/2026-12-03-0856Z-order-list-300rps.json) |
+| 2026-12-03 | A/B: `6eb4c79` as deployed | 200 | 200.1 | 44 ms | 69 ms | 148 ms | 0.00 | 69 | Passed, 0 dropped. Same as `a3a55fb` (68 ms, 68 %): the fix costs nothing measurable here. [JSON](../loadtest/results/2026-12-03-0910Z-order-list-200rps.json) |
+| 2026-12-03 | A/B: `6eb4c79` as deployed | 300 | 294.1 | 176 ms | 1582 ms | 2570 ms | 0.14 | 94 | **FAILED** (p95). 1082 dropped. Pending 78, 89 timeouts (≈ the errors: 503 `SERVICE_BUSY`), wait max 2.13 s, held avg 17.5 ms. [JSON](../loadtest/results/2026-12-03-0918Z-order-list-300rps.json) |
 
 (*) Not comparable with each other: 57 % at 50 RPS and 58 % at 100 RPS can't both be right for twice the load. The idle VM
 measured **21 %** (2026-12-01, `vmstat`, no load), and the 50 RPS sample probably caught part of k6's setup (200 BCrypt
 registrations + logins: the auth-service spikes at the start of every run in the [CPU panel](img/baseline-jvm-hikari.png)).
 Only the 98 % at 200 RPS is clear-cut. Next runs: start `vmstat` strictly after k6 shows the `baseline` progress line.
+
+**Runs at saturation are noisy.** The same code (`6eb4c79`, order list 300 RPS) gave p95 2437-2514 ms at 96-97 % CPU
+on 2026-12-02 and 1582 ms at 94 % on 2026-12-03. To compare two versions of the code, run both on the same day,
+one after the other (incident 008 "A/B check"), and don't compare single runs from different days at the limit.
 
 - **Change**: what is different from the row before (`baseline` for the first rows, then e.g. `incident 006 fix`).
 - **Achieved RPS**: requests per second during the 5-minute hold (the k6 summary's "achieved (hold phase)").
@@ -70,6 +87,7 @@ The last step that passes is the capacity; the first one that fails shows **why*
 | 2026-11-30 | between 100 (passes) and 200 (fails) | VM CPU 98 %, and catalog-service's DB pool becomes the queue | Analysis below |
 | 2026-12-01 | order list only (`order-list.js`), after fix 006: between 150 (passes) and 200 (fails) | VM CPU 97 %, order-service's DB pool becomes the queue (pending ~190) | [incident 006](incidents/006-n-plus-one.md), capacity section |
 | 2026-12-01 | order list only, after fix 007 (index): between 200 (passes) and 300 (fails) | VM CPU 89 %, the gateway becomes the slowest hop (p95 ~700-800 ms, GC ~9 %), order pool spikes again | [incident 007](incidents/007-missing-index.md), "The new bottleneck at 300 RPS" |
+| 2026-12-03 | order list only, after fix 008, same-day A/B with the code before it: between 200 (passes, 68-69 % CPU for both) and 300 (fails for every version) | VM CPU 91-94 %; connections are held 5× longer than at 200 RPS, so the order pool becomes the queue. **The VM's CPU is the limit**, not the code | [incident 008](incidents/008-pool-exhaustion.md), "A/B check" |
 
 ### Analysis of the 200 RPS run (2026-11-30, local 01:44-01:50)
 From the k6 result JSON and three Grafana screenshots over all four runs (Prometheus data; the service logs were gone
