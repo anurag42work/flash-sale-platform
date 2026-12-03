@@ -65,7 +65,8 @@ services:
     image: redis:7.4.12-alpine
     mem_limit: 128m
     cpus: 0.5
-    # Rate-limit buckets only: no persistence. Evict least-recently-used keys at 64 MB.
+    # Rate-limit buckets (gateway) + product cache (catalog, incident 009, ~3 MB for 500 list pages): no persistence.
+    # Evict least-recently-used keys at 64 MB.
     command: ["redis-server", "--maxmemory", "64mb", "--maxmemory-policy", "allkeys-lru",
               "--save", "", "--appendonly", "no"]
     healthcheck:
@@ -139,9 +140,12 @@ services:
       DB_URL: jdbc:postgresql://postgres:5432/catalog_db
       DB_PASSWORD: ${CATALOG_DB_PASSWORD:?missing in .env}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      REDIS_HOST: redis # product cache (incident 009); optional, catalog reads from Postgres if Redis is down
     depends_on:
       postgres: { condition: service_healthy }
       kafka: { condition: service_healthy }
+      # started (not healthy): the cache is optional, catalog must not wait for or depend on Redis being up
+      redis: { condition: service_started }
 
   order-service:
     <<: *service

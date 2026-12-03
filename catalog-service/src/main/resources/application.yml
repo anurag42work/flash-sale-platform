@@ -16,6 +16,14 @@ spring:
       connection-timeout: ${DB_CONNECTION_TIMEOUT_MS:2000}
       # Log a warning with the borrower's stack trace when a connection is held longer than 10 s: a long transaction.
       leak-detection-threshold: ${DB_LEAK_DETECTION_MS:10000}
+  data:
+    redis:
+      # Product cache (incident 009, decision 020). Short timeouts: if Redis is slow or down, reads go to the database
+      # and each request should lose milliseconds finding that out, not seconds.
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      connect-timeout: 200ms
+      timeout: 200ms
   jpa:
     # Keep DB connections out of the view layer; transactions end in the service layer.
     open-in-view: false
@@ -49,6 +57,16 @@ spring:
         delivery.timeout.ms: 10000
 
 catalog:
+  cache:
+    # Keys: <key-prefix>:products:v<n>:<page>:<size>:<sort>, <key-prefix>:products:version, <key-prefix>:product:<id>
+    key-prefix: ${CATALOG_CACHE_PREFIX:catalog}
+    # Product data and list pages: changed only by an admin, and every change evicts after commit (the TTL is the
+    # upper bound if an eviction fails or a row is changed by SQL directly, e.g. scripts/vm/loadtest-seed.sh).
+    ttl: ${CATALOG_CACHE_TTL:60s}
+    # Each entry lives ttl +- jitter, so pages cached together during a warm-up don't all expire together.
+    jitter: ${CATALOG_CACHE_JITTER:10s}
+    # "No such product" is remembered this long: a flood of unknown ids hits the database once per id.
+    not-found-ttl: ${CATALOG_CACHE_NOT_FOUND_TTL:30s}
   kafka:
     # Topic order.failed.DLT. One broker locally and on the VM, so 1 replica.
     partitions: ${CATALOG_TOPIC_PARTITIONS:3}
@@ -92,3 +110,8 @@ management:
     health:
       probes:
         enabled: true
+  health:
+    redis:
+      # The cache is optional (reads fall back to the database). With the default Redis health check a Redis outage
+      # would mark catalog-service DOWN, and the platform would lose its catalog over a missing cache.
+      enabled: false
