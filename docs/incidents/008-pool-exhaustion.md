@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Fixed in code (commit 2, 2026-12-02): tests green. VM before/after: to measure after the deploy |
+| Status | Fixed (PR #35, deployed 2026-12-02 as `6eb4c79`). VM after-runs 2026-12-02 + same-day A/B check 2026-12-03: done |
 | Service | order-service and catalog-service (HikariCP, 10 connections each) |
 | Branch | `incident/008-pool-exhaustion` |
 | Tests | `order-service/.../RemoteCallOutsideTransactionIT.java` (guard), `order-service/.../PoolSaturationIT.java`, `catalog-service/.../PoolSaturationIT.java`, `common-lib/.../KafkaErrorHandlingTest.java` |
@@ -112,9 +112,47 @@ Edge cases left (they existed with the 30 s timeout too; 2 s makes them more lik
 - `KafkaErrorHandlingTest`: busy pool → 150 retries × 2 s = 5 min; other failures → default back-off (null).
 
 ## Before / after
-_To fill from the real runs after the deploy: same k6 scripts, `pool-evidence.sh` for each window, VM CPU from vmstat._
+Same k6 scripts, `pool-evidence.sh` for each window, VM CPU from `vmstat` (runbook 15). VM Oracle A1 2 OCPU / 12 GB,
+load from the laptop (i5-8265U, Docker closed). All result files in `loadtest/results/`, every row in
+[performance.md](../performance.md).
 
-| Run | Before | After |
+| Run | Before | After (`6eb4c79`) |
 |---|---|---|
-| `order-list.js` 300 RPS | 299.6 achieved, p95 1030 ms, FAILED, VM CPU 89 %; order pending max 50, wait max 1.0 s | |
-| `baseline.js` 200 RPS | 185.2 achieved, p95 3302 ms, 0.32 % errors, FAILED, VM CPU 98 %; catalog pending max 190, wait max 7.2 s | |
+| `baseline.js` 200 RPS | 2026-11-30: 185.2 achieved, p95 3302 ms, 0.32 % errors, FAILED, VM CPU 98 %; catalog pending max 190, **wait max 7.2 s, 0 timeouts (30 s limit)** | 2026-12-02 run 1: 191.3 achieved, p95 2977 ms, **6.71 % errors**, FAILED, CPU not measured; catalog pending 191, **wait max 2.69 s, 4138 timeouts**. Run 2: 199.6, p95 718 ms, 0.46 % errors, FAILED, CPU 92 %; wait max 2.31 s, 310 timeouts |
+| `order-list.js` 200 RPS | 2026-12-03 rollback to `a3a55fb`: 200.1, p95 68 ms, 0 %, CPU 68 %; pending 0, held avg 2.8 ms | 2026-12-03: 200.1, p95 69 ms, 0 %, **CPU 69 %**. 2026-12-02: p95 76 ms, CPU 76 % |
+| `order-list.js` 300 RPS | 2026-12-01: 299.6, p95 1030 ms, FAILED, CPU 89 %. 2026-12-03 rollback: 301.2, p95 1276 ms, FAILED, CPU 91 %; pending 46, **wait max 2.83 s**, 0 timeouts | 2026-12-03: 294.1, p95 1582 ms, 0.14 % errors, FAILED, CPU 94 %; pending 78, **wait max 2.13 s, 89 timeouts (= the errors)**. 2026-12-02: p95 2437-2514 ms, CPU 96-97 % |
+
+**What changed, and what did not:**
+1. **The wait is bounded.** Before: up to 7.2 s in a queue (and up to 30 s allowed). After: max 2.1-2.7 s, which is
+   the 2 s limit plus the time to finish the request. That is the fix doing its job.
+2. **Overload is now an error, not a long wait.** Baseline run 1: catalog 503 × 3914 + order 503 × 632 = gateway
+   503 × 4431, **0 × 500**, 4063 `No database connection available` log lines. Order list 300 RPS: 89 pool timeouts
+   ≈ the 0.14 % errors k6 counted (about 87 of ~62 000). Every error was a fast, retryable 503 `SERVICE_BUSY`.
+3. **The demand did not change**, so neither baseline run passes: catalog's product list still needs ~8 of its
+   10 connections at 200 RPS. That is incident 009 (cache), as expected in the root cause.
+4. **The baseline after-runs vary a lot** (6.71 % vs 0.46 % errors, held avg 44 vs 23 ms for the same load, 11 minutes
+   apart, reason not found). Single runs at saturation are noisy; see the A/B check below.
+
+## A/B check: does the fix cost CPU? (2026-12-03)
+The 12-02 order-list run at 300 RPS was much worse than on 12-01 (p95 2437-2514 ms at 96-97 % CPU vs 1030 ms at
+89 %). A warm repeat on 12-02 gave the same, so it was not a cold start. Instead of guessing, the same pair of runs
+(200 RPS as warm-up, then 300 RPS) was repeated on one morning with three versions of the code, nothing else changed:
+
+| Code (2026-12-03) | 200 RPS p95 / VM CPU | 300 RPS achieved, p95 / VM CPU | 300 RPS dropped, errors | 300 RPS order pool: pending max, wait max, held avg, timeouts |
+|---|---|---|---|---|
+| `a3a55fb` (before 008, `rollback.sh`) | 68 ms / 68 % | 301.2, **1276 ms / 91 %** | 372, 0 % | 46, 2.83 s, 14.8 ms, 0 |
+| `6eb4c79` with leak detection off (`DB_LEAK_DETECTION_MS=0`, temporary compose override) | 197 ms / 74 % (cold: containers had just been recreated) | 296.0, **1372 ms / 92 %** | 737, 0 % | 31, 1.10 s, 13.7 ms, 0 |
+| `6eb4c79` as deployed (leak detection 10 s) | 69 ms / 69 % | 294.1, **1582 ms / 94 %** | 1082, 0.14 % | 78, 2.13 s, 17.5 ms, 89 |
+
+**Reading:**
+- At **200 RPS** the fix costs nothing measurable: 69 ms / 69 % vs 68 ms / 68 %.
+- At **300 RPS every version fails**, at 91-94 % VM CPU. Even the old code had all 10 connections busy and 46 threads
+  waiting, and a connection was held 5× longer than at 200 RPS (14.8 vs 2.8 ms) for the same queries: the CPU is
+  full, so everything takes longer, and the pool is where the queue becomes visible. **300 RPS is the CPU limit of
+  this VM for the order list**, whatever the code.
+- Yesterday's 2.4 s was mostly the VM, not the code: the same `6eb4c79` gave 1582 ms today. Oracle's A1 shapes run
+  on shared hardware; how much it varies from day to day is not measured here.
+- Leak detection off vs on: 1372 vs 1582 ms and 92 vs 94 % CPU, one run each. That is inside the spread of single
+  runs at saturation (see point 4 above), so **no cost could be shown**. It stays on (decision 019).
+- The 08:06 UTC run (rollback, first run on cold containers, p95 262 ms, no CPU reading) is a warm-up and is not
+  compared.

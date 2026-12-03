@@ -58,6 +58,10 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
 - [ ] **`OrderFlowIT.slowCatalogReturns503AfterTheReadTimeout` is timing-flaky** (source: incident 008, 2026-12-02). Read
   timeout 500 ms, assert < 1500 ms; one run took 1618 ms while 15 IT classes ran on the laptop, then passed 2 of 2 alone.
   Fix: measure from the server side or widen the margin (catalog delay 3 s, assert < 2.5 s). → Next test touch-up.
+- [ ] **Single load-test runs at saturation are too noisy to compare** (source: incident 008 A/B, 2026-12-03). The same
+  code at 300 RPS gave p95 2437-2514 ms on 12-02 and 1582 ms on 12-03; the two 12-02 baseline runs differed 6.71 % vs
+  0.46 % errors. Repeat each run near the limit 3× (same day, alternating versions) and report the spread. → Day 5,
+  before the final numbers.
 - [ ] **Sent outbox rows and `processed_events` are never deleted** (source: steps 2.2, 2.3, Day 2 review). One daily cleanup per
   service: `DELETE FROM outbox WHERE sent_at < now() - 7 days` and `DELETE FROM processed_events WHERE processed_at < now() - 7 days`.
   7 days must stay longer than any redelivery (DLT replays included), or a late duplicate is processed again. → Day 4 tuning.
