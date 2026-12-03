@@ -590,6 +590,10 @@ Use it for `dc logs` if something looks wrong during a run.
 ### Step 6: one run = LAPTOP + VM-2 + Browser at the same time
 Start with `RPS=50`. Replace `<RPS>` below with the number of this run.
 
+**After a deploy or restart, the first run is a warm-up and is not compared.** Fresh JVMs are slower and use more CPU
+on their first load (incident 009: the first 200 RPS run after a deploy failed at p95 3733 ms, the next two on the
+same JVMs passed at 112-116 ms). Note it in `docs/performance.md` as a warm-up row.
+
 **6a (LAPTOP):** start k6:
 ```powershell
 k6 run -e BASE_URL=https://<DOMAIN> -e RPS=<RPS> loadtest/baseline.js

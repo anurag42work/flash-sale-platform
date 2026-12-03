@@ -30,8 +30,8 @@ borrowed a connection ~145-187 times a second, held it ~44-50 ms (CPU-bound VM),
 - `count(*)` and deep `OFFSET`: cheap on their own (1.6 ms / 1.2 ms on the VM, idle) and now run only on a miss.
   Keyset pagination would remove the deep offset but changes the API.
 - Redis memory: 64 MB `allkeys-lru`, shared with the rate limiter. The cache needs ~3 MB for all ~500 pages; under
-  memory pressure LRU could evict rate-limit buckets (effect: a client briefly gets a fresh bucket). Measured after
-  the deploy.
+  memory pressure LRU could evict rate-limit buckets (effect: a client briefly gets a fresh bucket). Measured on the
+  VM during a 200 RPS run (2026-12-03): 1461 keys, 3.04 MB used (peak 3.14 MB), 0 evicted keys.
 - No HTTP caching (`Cache-Control`, `ETag`): the gateway and Nginx don't cache today; would be a separate step.
 
 ## Consequences
