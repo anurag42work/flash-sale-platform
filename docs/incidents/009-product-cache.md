@@ -84,9 +84,14 @@ Decision [020](../decisions/020-product-cache.md), catalog-service:
    `DataAccessResourceFailureException` (Spring Data's exception translation), not `CannotCreateTransactionException`,
    so a busy pool answered **500** instead of 503. `ApiExceptionHandler` now handles `DataAccessResourceFailureException`
    (parent of `CannotGetJdbcConnectionException`), still only when Hikari's timeout is in the cause chain.
-4. `application.yml`: Redis host/port, `catalog.cache.*`, `management.health.redis.enabled: false` (Redis down must
+4. Found by CI (the stampede test passed on the laptop, failed on the GitHub runner: **4 statements = 2 loads for 50
+   requests**): a thread could miss in Redis just before the loader stored the value, and reach the single-flight map
+   just after the loader had left it, so it became a second loader. Fix: the thread that becomes the loader looks in
+   Redis once more before going to the database (double check). The loader stores in Redis before it leaves the map,
+   so the late thread finds the value.
+5. `application.yml`: Redis host/port, `catalog.cache.*`, `management.health.redis.enabled: false` (Redis down must
    not mark the catalog DOWN). `compose.yml`: `REDIS_HOST: redis`, `depends_on: redis: service_started`.
-5. Metric `catalog_cache_requests_total{cache="list|product|write|evict", result="hit|miss|error"}`.
+6. Metric `catalog_cache_requests_total{cache="list|product|write|evict", result="hit|miss|error"}`.
 
 Edge cases left:
 - An eviction that fails (Redis down at the moment of the change): stale list/detail for up to 70 s. Logged.

@@ -86,7 +86,8 @@ public class ProductCache {
         } catch (RuntimeException e) {
             // Redis down: skip the page lookup too (no second timeout), but still one load per page at a time.
             redisError("list", e);
-            return fromJson(loadOnce(prefix + ":products:no-cache:" + page, () -> toJson(loader.get())), PAGE);
+            return fromJson(loadOnce(prefix + ":products:no-cache:" + page, () -> null, () -> toJson(loader.get())),
+                    PAGE);
         }
         String key = prefix + ":products:v" + (version == null ? "0" : version) + ":" + page;
         String cached = read(key, "list");
@@ -95,7 +96,7 @@ public class ProductCache {
             return fromJson(cached, PAGE);
         }
         count("list", "miss");
-        String loaded = loadOnce(key, () -> {
+        String loaded = loadOnce(key, () -> read(key, "list"), () -> {
             String value = toJson(loader.get());
             write(key, value, withJitter(ttl));
             return value;
@@ -115,7 +116,7 @@ public class ProductCache {
             return parseProduct(cached);
         }
         count("product", "miss");
-        String loaded = loadOnce(key, () -> {
+        String loaded = loadOnce(key, () -> read(key, "product"), () -> {
             Optional<ProductResponse> product = loader.get();
             String value = product.map(this::toJson).orElse(MISSING);
             write(key, value, product.isPresent() ? withJitter(ttl) : notFoundTtl);
@@ -157,8 +158,12 @@ public class ProductCache {
      * Single-flight: the first caller for {@code key} runs {@code load}; callers that arrive while it runs wait for the
      * same result instead of querying the database too. The wait is bounded by the load itself (the database
      * connection wait is 2 s, decision 019).
+     *
+     * <p>Double check: a caller can miss in Redis just before another thread stores the value, and reach this method
+     * just after that thread has left it. Without looking again it would load a second time (seen in CI: 2 loads for
+     * 50 requests). The loader stores in Redis before it leaves, so {@code recheck} finds the value.
      */
-    private String loadOnce(String key, Supplier<String> load) {
+    private String loadOnce(String key, Supplier<String> recheck, Supplier<String> load) {
         CompletableFuture<String> mine = new CompletableFuture<>();
         CompletableFuture<String> running = inFlight.putIfAbsent(key, mine);
         if (running != null) {
@@ -169,7 +174,8 @@ public class ProductCache {
             }
         }
         try {
-            String value = load.get();
+            String cached = recheck.get();
+            String value = cached != null ? cached : load.get();
             mine.complete(value);
             return value;
         } catch (RuntimeException e) {
