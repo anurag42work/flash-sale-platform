@@ -20,27 +20,34 @@ public class ProductService {
 
     private final ProductRepository products;
     private final InventoryRepository inventory;
+    private final ProductCache cache;
     private final Clock clock;
 
-    public ProductService(ProductRepository products, InventoryRepository inventory, Clock clock) {
+    public ProductService(ProductRepository products, InventoryRepository inventory, ProductCache cache, Clock clock) {
         this.products = products;
         this.inventory = inventory;
+        this.cache = cache;
         this.clock = clock;
     }
 
-    @Transactional(readOnly = true)
+    // The reads have no @Transactional on purpose (incident 009): a transaction borrows a database connection when it
+    // starts, so a cache hit would still take one. Each repository call runs in its own read-only transaction
+    // (Spring Data's default), and only on a miss.
+
     public PageResponse<ProductResponse> list(Pageable pageable) {
-        Page<ProductResponse> page = products.findByActiveTrue(pageable).map(ProductResponse::from);
-        return new PageResponse<>(page.getContent(), page.getNumber(), page.getSize(), page.getTotalElements(),
-                page.getTotalPages());
+        return cache.list(pageable, () -> {
+            Page<ProductResponse> page = products.findByActiveTrue(pageable).map(ProductResponse::from);
+            return new PageResponse<>(page.getContent(), page.getNumber(), page.getSize(), page.getTotalElements(),
+                    page.getTotalPages());
+        });
     }
 
-    @Transactional(readOnly = true)
+    /** Product fields from the cache, stock always live from the database (stale stock would mislead buyers). */
     public ProductDetailResponse get(long id) {
-        Product p = products.findByIdAndActiveTrue(id).orElseThrow(() -> new ProductNotFoundException(id));
+        ProductResponse p = cache.product(id, () -> products.findByIdAndActiveTrue(id).map(ProductResponse::from))
+                .orElseThrow(() -> new ProductNotFoundException(id));
         int available = inventory.findById(id).map(Inventory::getAvailable).orElse(0);
-        return new ProductDetailResponse(p.getId(), p.getSku(), p.getName(), p.getDescription(), p.getPrice(),
-                available);
+        return new ProductDetailResponse(p.id(), p.sku(), p.name(), p.description(), p.price(), available);
     }
 
     /** Product and its stock row are created together in one transaction. */
@@ -54,6 +61,7 @@ public class ProductService {
             Product product = products.saveAndFlush(
                     new Product(request.sku(), request.name(), request.description(), request.price(), now));
             inventory.save(new Inventory(product.getId(), request.initialStock(), now));
+            cache.evictAfterCommit(product.getId()); // new list version; drops a cached "not found" for this id
             return ProductResponse.from(product);
         } catch (DataIntegrityViolationException e) {
             // Two creates with the same SKU at the same time: the unique constraint stops the second.
@@ -65,6 +73,7 @@ public class ProductService {
     public ProductResponse update(long id, UpdateProductRequest request) {
         Product product = products.findById(id).orElseThrow(() -> new ProductNotFoundException(id));
         product.update(request.name(), request.description(), request.price(), request.active(), clock.instant());
+        cache.evictAfterCommit(id);
         return ProductResponse.from(product);
     }
 }

@@ -67,6 +67,12 @@
             <groupId>org.springframework.kafka</groupId>
             <artifactId>spring-kafka</artifactId>
         </dependency>
+        <!-- Product cache in Redis (incident 009, decision 020): Lettuce client + StringRedisTemplate. Version from the
+             Spring Boot BOM. The gateway uses the reactive variant of the same starter for rate limiting. -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-data-redis</artifactId>
+        </dependency>
 
         <dependency>
             <groupId>org.springframework.boot</groupId>

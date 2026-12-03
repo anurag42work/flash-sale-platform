@@ -8,12 +8,12 @@ import java.util.Map;
 import java.util.TreeMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessResourceFailureException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
-import org.springframework.jdbc.CannotGetJdbcConnectionException;
 import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -77,11 +77,15 @@ class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 
     /**
      * 503 + Retry-After when no database connection became free within Hikari's connection-timeout (incident 008).
-     * JPA transactions wrap the pool's SQLTransientConnectionException in CannotCreateTransactionException, JdbcClient
-     * (inventory reserve/release) in CannotGetJdbcConnectionException. Any other cause of those two stays a 500. One
-     * log line, no stack trace: under load this fires many times a second, and Hikari's metrics show the details.
+     * The pool's SQLTransientConnectionException arrives wrapped differently per caller: CannotCreateTransactionException
+     * when a @Transactional method starts (create/update), CannotGetJdbcConnectionException from JdbcClient (inventory
+     * reserve/release), and DataAccessResourceFailureException from a Spring Data repository called without an outer
+     * transaction (product reads since incident 009: the connection is taken by the query, and the repository's
+     * exception translation wraps it). CannotGetJdbcConnectionException is a DataAccessResourceFailureException, so
+     * the parent covers both. Any other cause stays a 500. One log line, no stack trace: under load this fires many
+     * times a second, and Hikari's metrics show the details.
      */
-    @ExceptionHandler({CannotCreateTransactionException.class, CannotGetJdbcConnectionException.class})
+    @ExceptionHandler({CannotCreateTransactionException.class, DataAccessResourceFailureException.class})
     ResponseEntity<ProblemDetail> noDatabaseConnection(Exception ex) {
         if (!poolTimedOut(ex)) {
             return ResponseEntity.internalServerError().body(unexpected(ex));
