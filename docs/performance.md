@@ -42,6 +42,7 @@ How to run: [runbook section 15](deploy/oracle-vm.md).
 | 2026-12-03 | 009 after (`493ff60`, product cache) | 200 | 181.5 | 638 ms | 3733 ms | 4998 ms | 0.00 | 95 | **FAILED** (p95). 7112 dropped. First load on JVMs started at 12:37Z (warm-up): catalog pending 1, 0 timeouts, held avg 15 ms; every service slower and using more CPU than in the next run. List cache hits 93.5 %. [JSON](../loadtest/results/2026-12-03-1446Z-baseline-200rps.json) |
 | 2026-12-03 | 009 after (repeat) | 200 | 200.1 | 47 ms | 112 ms | 208 ms | 0.00 | 81 | **Passed**, 0 dropped: first passing 200 RPS baseline. Catalog 1 of 10 active, pending 0, held avg 3.5 ms, 61 borrows/s. List hits 94.4 %, product 68.5 %. [JSON](../loadtest/results/2026-12-03-1506Z-baseline-200rps.json) |
 | 2026-12-03 | 009 after (repeat) | 200 | 200.0 | 46 ms | 116 ms | 244 ms | 0.00 | 82 | **Passed**, 0 dropped. Same as the run before. Redis during hold: 1461 keys, 3.04 MB, 0 evicted. [JSON](../loadtest/results/2026-12-03-1521Z-baseline-200rps.json) |
+| 2026-12-03 | 009 after, next step up (warm) | 300 | 287.3 | 649 ms | 1866 ms | 3234 ms | 0.00 | 97 | **FAILED** (p95 of every type). 3826 dropped: all 400 VUs waiting. No errors: requests queue, nothing times out. [JSON](../loadtest/results/2026-12-03-1532Z-baseline-300rps.json) |
 
 (*) Not comparable with each other: 57 % at 50 RPS and 58 % at 100 RPS can't both be right for twice the load. The idle VM
 measured **21 %** (2026-12-01, `vmstat`, no load), and the 50 RPS sample probably caught part of k6's setup (200 BCrypt
@@ -93,6 +94,7 @@ The last step that passes is the capacity; the first one that fails shows **why*
 | 2026-12-01 | order list only (`order-list.js`), after fix 006: between 150 (passes) and 200 (fails) | VM CPU 97 %, order-service's DB pool becomes the queue (pending ~190) | [incident 006](incidents/006-n-plus-one.md), capacity section |
 | 2026-12-01 | order list only, after fix 007 (index): between 200 (passes) and 300 (fails) | VM CPU 89 %, the gateway becomes the slowest hop (p95 ~700-800 ms, GC ~9 %), order pool spikes again | [incident 007](incidents/007-missing-index.md), "The new bottleneck at 300 RPS" |
 | 2026-12-03 | order list only, after fix 008, same-day A/B with the code before it: between 200 (passes, 68-69 % CPU for both) and 300 (fails for every version) | VM CPU 91-94 %; connections are held 5× longer than at 200 RPS, so the order pool becomes the queue. **The VM's CPU is the limit**, not the code | [incident 008](incidents/008-pool-exhaustion.md), "A/B check" |
+| 2026-12-03 | full mix (`baseline.js`), after fix 009 (product cache): between 200 (passes, 81-82 % CPU) and 300 (fails). Was between 100 and 200 on 2026-11-30 | VM CPU 97 %, every request type slower by the same amount, 0 errors: the CPU is the limit | [incident 009](incidents/009-product-cache.md) |
 
 ### Analysis of the 200 RPS run (2026-11-30, local 01:44-01:50)
 From the k6 result JSON and three Grafana screenshots over all four runs (Prometheus data; the service logs were gone

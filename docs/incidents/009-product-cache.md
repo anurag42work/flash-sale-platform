@@ -138,3 +138,7 @@ Lesson: one warm-up run after every deploy before a measured run (added to runbo
 **0.00 %**, dropped 404 → **0**, VM CPU 94 → **81-82 %**. Catalog's pool went from the system's queue (189 waiting,
 held 50 ms, ~7 of 10 connections busy on average) to ~0.2 busy (61 borrows/s × 3.5 ms). The ~60 borrows left are the
 cache misses (pages expire every 60-70 s), the live stock reads and the order reserve calls.
+
+**Next step up, 300 RPS** (2026-12-03 15:32Z, warm): 287.3 achieved, 3826 dropped, p50/p95/p99 649/1866/3234 ms,
+0.00 % errors, FAILED, VM CPU 97 %. All request types slow down alike and nothing errors: the VM's 2 cores are full.
+The full mix's breaking point moved from between 100 and 200 RPS (2026-11-30) to between 200 and 300.
