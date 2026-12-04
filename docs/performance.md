@@ -2,7 +2,7 @@
 
 Every number here was measured, with the setup below. Rows are only added from a real run; the result JSON of each
 run is in [`loadtest/results/`](../loadtest/results/). Method and choices: [decision 016](decisions/016-load-tests.md).
-How to run: [runbook section 15](deploy/oracle-vm.md).
+How to run: [runbook section 15](deploy/oracle-vm.md) (rate tests), section 16 (flash sale and volume, step 5.1).
 
 ## Results
 
@@ -58,6 +58,25 @@ one after the other (incident 008 "A/B check"), and don't compare single runs fr
 - **p50 / p95 / p99, Error %**: all requests of the scenario (`all (scenario)` line); per request type in the JSON.
 - **VM CPU %**: average busy CPU of the VM during the hold (`vmstat`, runbook 15), 100 % = both cores.
 - **Notes**: dropped iterations, which threshold failed, what Grafana showed (CPU, Hikari pending, consumer lag, GC).
+
+## Flash sale and volume (step 5.1)
+
+Design: [decision 021](decisions/021-flash-sale-volume-tests.md). No rows yet: added only from real runs.
+
+**Flash sale** (`loadtest/flash-sale.js`): USERS shoppers, one product, one order each at the same start time, every
+10th resends the same request. Invariants (`scripts/vm/verify-invariants.sh`) ≥ 1 min after the run.
+
+| Date | Users | Stock | Accepted (202) | Out of stock (409) | Unexpected | Retries replayed / mismatched | Send spread p95 | Order p95 | Invariants | Laptop k6 memory | Notes |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+
+**Volume** (`loadtest/volume.js`): the baseline mix at a constant rate for 10 minutes.
+
+| Date | Target RPS | Duration | Requests | Failed | Achieved RPS | p50 | p95 | p99 | VM CPU % | Invariants | Notes |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+
+- **Invariants**: PASS = all 7 SQL checks, consumer lag 0 and the DLT counts unchanged; otherwise the failing check.
+- **Send spread p95**: k6's `flash_send_offset`, how long after the common start time 95 % of the orders had been
+  sent: shows how close to "at the same moment" the burst really was.
 
 ## Test setup
 
