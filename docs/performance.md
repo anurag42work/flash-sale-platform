@@ -68,11 +68,16 @@ Design: [decision 021](decisions/021-flash-sale-volume-tests.md). No rows yet: a
 
 | Date | Users | Stock | Accepted (202) | Out of stock (409) | Unexpected | Retries replayed / mismatched | Send spread p95 | Order p95 | Invariants | Laptop k6 memory | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-04 | 20 | 10 | 10 | 10 | 0 | 1 / 0 (+1 after 409) | 11 ms | – | PASS | – | Dry run (`95ff7ec`), all thresholds passed. After: 9 confirmed, 1 FAILED (mock decline) with its unit released: available 1 + held 9 = 10. Lag 0, DLT 0 before and after. Order p95 not recorded (script bug, fixed: per-name thresholds). [JSON](../loadtest/results/2026-12-04-1534Z-flash-sale-20users.json) |
+| 2026-12-04 | 20 | – | – | – | – | – | – | – | – | – | **Doesn't count**: setup stopped (product 380008 has 100 units, run started with the default `STOCK=10`), 0 orders sent, yet "thresholds all passed". Script fixed: a run must send USERS orders. [JSON](../loadtest/results/2026-12-04-1542Z-flash-sale-20users.json) |
+| 2026-12-04 | 200 | 100 | 72 | 5 | **123** (503) | 7 / 0 | 7 ms | 5723 ms | **FAIL**: available + held = 72, expected 100 | – | **FAILED** (`flash_unexpected`). **28 units lost**: catalog committed 102 reservations, 74 orders exist; the 503s are order-service's 2 s read timeout to catalog while catalog was still reserving. [Incident 015](incidents/015-reservation-timeout-leak.md). Order p50 4242 ms. No overselling, no duplicate buyer, lag 0, DLT 0. 2 more orders came from retries after a 503 (correct). [JSON](../loadtest/results/2026-12-04-1545Z-flash-sale-200users.json) |
 
 **Volume** (`loadtest/volume.js`): the baseline mix at a constant rate for 10 minutes.
 
 | Date | Target RPS | Duration | Requests | Failed | Achieved RPS | p50 | p95 | p99 | VM CPU % | Invariants | Notes |
 |---|---|---|---|---|---|---|---|---|---|---|---|
+| 2026-12-04 | 200 | 10 min | 106 644 | 3572 (3.35 %) | 177.7 | 57 ms | 3914 ms | 5385 ms | 89 | – | **Warm-up, not compared** (FAILED, 13 356 dropped, all 400 VUs busy). Same containers as the flash-sale runs, but those never used the product list/detail path or the product cache: 90 % of this traffic started cold. Orders 10.34 % errors, order p95 2264 ms (≈ the 2 s catalog timeout of incident 015; whether reservations leaked on `LOAD-` products here was not checked). [JSON](../loadtest/results/2026-12-04-1607Z-volume-200rps.json) |
+| 2026-12-04 | 200 | 10 min | **120 001** | **0 (0.00 %)** | 200.0 | 42 ms | 67 ms | 160 ms | 74 | SQL: outbox + idempotency PASS (flash product still FAIL from incident 015); Kafka lag/DLT part not in the output sent | **Passed**, 0 dropped, 200 VUs. Orders p95 165 ms, list p95 58 ms, detail p95 58 ms. [JSON](../loadtest/results/2026-12-04-1632Z-volume-200rps.json) |
 
 - **Invariants**: PASS = all 7 SQL checks, consumer lag 0 and the DLT counts unchanged; otherwise the failing check.
 - **Send spread p95**: k6's `flash_send_offset`, how long after the common start time 95 % of the orders had been
@@ -83,6 +88,7 @@ Design: [decision 021](decisions/021-flash-sale-volume-tests.md). No rows yet: a
 | | |
 |---|---|
 | System under test | Oracle Cloud A1 (Ampere, arm64), 2 OCPU / 12 GB RAM, Ubuntu 24.04, Docker; 11 containers with the limits in [decision 011](decisions/011-docker-images.md) section 6. Nginx + TLS in front of the gateway |
+| Nginx (step 5.1) | `worker_processes auto` (2 workers on 2 cores), `worker_connections 768` (Ubuntu default) = 1536 connections; a proxied request uses 2 (client + upstream) |
 | Load generator | k6 2.3.0 on the laptop (Windows 11, 8 GB RAM, Intel Core i5-8265U 1.6 GHz, 4 cores), IntelliJ closed, `wsl --shutdown` (Docker off) |
 | Network | Home connection → VM over the internet (HTTPS). Round-trip time to the VM: ~65 ms (TCP connect time, 4 of 5 tries; the first, 513 ms, included DNS) |
 | Test | `loadtest/baseline.js`: 200 users, 80 % product list (random page), 10 % product detail, 10 % order (1 unit); ramp 1 min, hold 5 min, open model (arrival rate) |

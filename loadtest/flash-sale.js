@@ -48,6 +48,9 @@ const unexpected = new Counter('flash_unexpected'); // anything else on the firs
 const retryReplayed = new Counter('flash_retry_replayed'); // retry after 202: same order, Idempotent-Replayed
 const retryMismatch = new Counter('flash_retry_mismatch'); // retry after 202 that did NOT replay the first order
 const retryAfter409 = new Counter('flash_retry_after_409'); // retry after 409 (a new attempt, any 202/409 is fine)
+// Retry after an unexpected answer (e.g. 503): the key was deleted, so the retry is a new attempt and may create the
+// order (incident 015 run: 2 orders came from these retries). Counted per retry status, e.g. flash_retry_after_error{status:202}.
+const retryAfterError = new Counter('flash_retry_after_error');
 const signupFailed = new Counter('flash_signup_failed');
 const late = new Counter('flash_late'); // VUs that reached the barrier after the start time
 const sendOffset = new Trend('flash_send_offset', true); // ms between the start time and this VU's send
@@ -72,6 +75,9 @@ export const options = {
     // Always true: k6 keeps a separate series for a tag only if a threshold names it. Without these, the order
     // latency is mixed with the sign-up requests in http_req_duration (found in the first VM run, 2026-12-04).
     [`http_req_duration{name:${ORDER}}`]: ['max>=0'],
+    // Every shopper sent its order. Fails a run that stopped in setup (a 1542Z run "passed" with 0 orders).
+    [`http_reqs{name:${ORDER}}`]: [`count>=${USERS}`],
+    'flash_retry_after_error{status:202}': ['count>=0'], // always true: keeps the series for the summary
     [`http_req_duration{name:${RETRY}}`]: ['max>=0'],
   },
 };
@@ -173,6 +179,8 @@ export default function (data) {
     check(retry, { [`${RETRY}: same order replayed`]: () => replayed });
   } else if (first.status === 409) {
     retryAfter409.add(1);
+  } else {
+    retryAfterError.add(1, { status: String(retry.status) });
   }
 }
 
@@ -199,6 +207,8 @@ export function handleSummary(data) {
     `  unexpected answers         ${count(m, 'flash_unexpected')}  (5xx, timeouts, other 4xx: must be 0)`,
     `  retries replayed           ${count(m, 'flash_retry_replayed')}  mismatched ${count(m, 'flash_retry_mismatch')}`
       + `  after 409 ${count(m, 'flash_retry_after_409')}`,
+    `  retries after an error     ${count(m, 'flash_retry_after_error')}`
+      + `  (of which 202, a new order: ${count(m, 'flash_retry_after_error{status:202}')})`,
     `  sign-ups failed            ${count(m, 'flash_signup_failed')}   late at the barrier ${count(m, 'flash_late')}`,
     `  send spread after start    p50 ${ms(offset.med)}  p95 ${ms(offset['p(95)'])}  max ${ms(offset.max)}`,
     `  ${ORDER.padEnd(25)}  p50 ${ms(order.med)}  p95 ${ms(order['p(95)'])}  p99 ${ms(order['p(99)'])}`
