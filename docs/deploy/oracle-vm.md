@@ -668,5 +668,116 @@ and committed with performance.md.
 | `bash: dc: command not found` | Step 1 not done in this window |
 | k6 asks nothing and seems stuck after start | setup is registering 200 users (BCrypt): wait ~1 minute |
 
+## 16. Flash-sale and volume tests (step 5.1)
+Design: [decision 021](../decisions/021-flash-sale-volume-tests.md). Results: [docs/performance.md](../performance.md),
+section "Flash sale and volume". Same windows as section 15 (VM-1, VM-2, LAPTOP, Browser).
+
+How long: ~15 min of setup, then per flash-sale run the sign-up time (`USERS / 10` seconds) + ~1-2 min; the volume run
+~11 min. Plan ~1.5 hours.
+
+### Step 1: prepare (as section 15)
+Do section 15 steps 1-4: `dc` alias in VM-1 and VM-2, the LOADTEST block in `.env`, `deploy.sh` + `loadtest-seed.sh`,
+laptop closed down (`wsl --shutdown`). The VM must run the commit that has `scripts/vm/flash-sale-seed.sh` (main after
+this step's PR is merged and deployed).
+
+Then in VM-1, note Nginx's connection limit (send the output, step 6):
+```bash
+sudo nginx -T 2>/dev/null | grep -E 'worker_(processes|connections)'
+```
+
+### Step 2 (VM-1): a flash product and the "before" check
+Before **every** flash-sale run, create a new product (a used one has less stock, and its orders would mix with the
+next run's):
+```bash
+bash /opt/flashsale/src/scripts/vm/flash-sale-seed.sh                       # prints product_id, available 100
+STOCK=100 bash /opt/flashsale/src/scripts/vm/verify-invariants.sh            # expect all PASS; note the DLT counts
+```
+For the first dry run use 10 units instead:
+```bash
+STOCK=10 bash /opt/flashsale/src/scripts/vm/flash-sale-seed.sh
+STOCK=10 bash /opt/flashsale/src/scripts/vm/verify-invariants.sh
+```
+
+### Step 3 (LAPTOP): flash-sale runs, smallest first
+Replace `<ID>` with the `product_id` from step 2.
+```powershell
+k6 run -e BASE_URL=https://<DOMAIN> -e PRODUCT_ID=<ID> -e STOCK=10 -e USERS=20 loadtest/flash-sale.js
+```
+k6 prints `setup: FLASH-... (10 units), 20 users sign up at 10/s, sale starts in 32 s`, waits, then the summary.
+Expected for this dry run: accepted 10, out of stock 10, unexpected 0, thresholds all passed. VUs 10 and 20 retry:
+each shows up as "replayed" (its first order was accepted) or "after 409", never as "mismatched".
+
+Then, each with a **new** product (step 2 with the default 100 units) and without `-e STOCK`:
+
+| Run | `-e USERS=` | Sign-up phase |
+|---|---|---|
+| 2 | 200 | ~50 s |
+| 3 | 1000 | ~2 min |
+| 4 | 2000 | ~4 min |
+| 5 | 3000 | ~5.5 min |
+| 6 | 5000 | ~9 min |
+
+During each run keep Task Manager open on the laptop (k6 memory, CPU). Stop going up when:
+- k6 uses most of the laptop's free memory or the laptop CPU is near 100 % → that run doesn't count; the run before is
+  the highest clean count,
+- or the run fails for a reason on the VM side (unexpected answers > 0): that is a result, record it and stop.
+
+**VM-2 (optional, during the burst):** `vmstat 1 120` started a few seconds before the sale starts (k6 printed "sale
+starts in N s"); note the highest `us + sy`.
+
+### Step 4 (VM-1): the "after" check of each flash-sale run
+Wait **1 minute** after k6 finished (payments and stock releases go through Kafka), then:
+```bash
+STOCK=100 bash /opt/flashsale/src/scripts/vm/verify-invariants.sh            # STOCK=10 after the dry run
+```
+Expect all PASS, total lag 0, and the same DLT counts as before the run. A FAIL on the stock sum or the outbox right
+after the run: wait another minute and run it again; still FAIL = a real finding, keep the output.
+
+### Step 5: the volume run (once, after the flash-sale runs, so the JVMs are warm)
+**VM-1:** reset the LOAD- stock and wait 2 minutes:
+```bash
+bash /opt/flashsale/src/scripts/vm/loadtest-seed.sh
+```
+**LAPTOP:**
+```powershell
+k6 run -e BASE_URL=https://<DOMAIN> -e RPS=200 loadtest/volume.js
+```
+**VM-2:** as soon as the `volume` progress line appears (after setup: 200 users, ~1 min), measure the 10 minutes:
+```bash
+vmstat 5 121 | awk 'NR > 3 { busy += 100 - $15; n++ } END { printf "VM CPU busy: %.0f %% (avg of %d samples)\n", busy / n, n }'
+```
+**Browser:** Grafana as in section 15 step 6c; also watch dashboard 3 (consumer lag, outbox) and the JVM heap over
+the 10 minutes (does anything keep growing?).
+
+**VM-1, 1 minute after the end:** the invariant check again (the flash product of the last run is unchanged, so its
+checks still pass; the outbox, lag and DLT parts are what matters here):
+```bash
+STOCK=100 bash /opt/flashsale/src/scripts/vm/verify-invariants.sh
+```
+
+### Step 6: back to production limits, and what to send
+Section 15 step 7 (remove the LOADTEST block, redeploy, check). Then send:
+
+| What | Where it comes from |
+|---|---|
+| CPU name, 5 TCP connect times, Nginx `worker_processes` / `worker_connections` | section 15 step 4, step 1 |
+| Each flash-sale run: the k6 block from `Flash sale:` to `thresholds`, and the highest k6 memory in Task Manager | step 3 |
+| Each flash-sale run: the `verify-invariants.sh` output before and after | steps 2, 4 |
+| Volume run: the k6 block from `Volume:` to `thresholds`, the `VM CPU busy` line, Grafana notes, invariant output | step 5 |
+| Output of the last command of section 15 step 7 | step 6 |
+
+The JSON files are saved in `loadtest\results\` (`*-flash-sale-<N>users.json`, `*-volume-200rps.json`).
+
+### If something goes wrong
+| Symptom | Cause → fix |
+|---|---|
+| setup: `PRODUCT_ID missing` or `expected a FLASH- product with 100` | Seed not run, wrong id, or the product was used by a run already: step 2, then pass the new id (and `-e STOCK=` if not 100) |
+| `sign-ups failed` > 0, log `register HTTP 429` | LOADTEST limits not active: section 15 steps 2-3 |
+| `late at the barrier` > 0 | Sign-up slower than 10/s (BCrypt on the VM): repeat with `-e SIGNUP_RATE=5` (twice the sign-up time) |
+| `unexpected answers` > 0 with status 0 or 502/503/504 | Note the statuses from the k6 warnings. Check `sudo tail -50 /var/log/nginx/error.log` (look for "worker_connections are not enough") and `dc logs --since 10m gateway-service`. A result to record, not to fix during the test |
+| `retries ... mismatched` > 0 | A retry with the same key did not get the same order: keep the k6 warning lines, it is an idempotency bug |
+| verify: `no rows returned for \gset` | No FLASH- product, or `SKU=` misspelled: step 2 |
+| verify: total lag > 0 for minutes | A consumer is stuck: `dc logs --since 10m <service>` of that group's service, `scripts/dlt.sh topics` |
+
 ## What comes next
 - **Day 3 (3.3):** a k6 smoke test (`loadtest/smoke.js`) against the live URL.
