@@ -69,6 +69,10 @@ export const options = {
     flash_retry_mismatch: ['count<1'],
     flash_signup_failed: ['count<1'],
     flash_late: ['count<1'],
+    // Always true: k6 keeps a separate series for a tag only if a threshold names it. Without these, the order
+    // latency is mixed with the sign-up requests in http_req_duration (found in the first VM run, 2026-12-04).
+    [`http_req_duration{name:${ORDER}}`]: ['max>=0'],
+    [`http_req_duration{name:${RETRY}}`]: ['max>=0'],
   },
 };
 
