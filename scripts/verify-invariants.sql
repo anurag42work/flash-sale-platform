@@ -1,0 +1,67 @@
+-- Invariants after a flash-sale or volume run (step 5.1). Run it with scripts/vm/verify-invariants.sh (VM), which
+-- also checks Kafka. Read-only: SELECTs only.
+--
+-- psql variables (-v): stock = units the flash product started with (flash-sale-seed.sh STOCK, default 100),
+-- sku = the flash product's SKU ('' = the newest FLASH- product).
+-- One database per service, so no SQL joins across them: each value is read with \gset in its own database and
+-- compared at the end. Run it when the system is quiet (>= 1 minute after the run): a FAILED order's stock comes back
+-- through Kafka (order.failed -> catalog), so right after the run the stock sum can still be in flight.
+\set ON_ERROR_STOP 1
+\pset footer off
+
+\connect catalog_db
+-- No row = no FLASH- product: psql stops here with "no rows returned for \gset".
+SELECT p.id AS flash_id, p.sku AS flash_sku, i.available AS flash_available
+FROM products p JOIN inventory i ON i.product_id = p.id
+WHERE (:'sku' = '' AND p.sku LIKE 'FLASH-%') OR p.sku = :'sku'
+ORDER BY p.id DESC LIMIT 1 \gset
+-- Impossible since V2 (CHECK available >= 0); checked anyway, it is the overselling invariant (incident 001).
+SELECT count(*) AS negative_rows FROM inventory WHERE available < 0 \gset
+
+\connect order_db
+-- Orders that hold the flash product's stock: every status except FAILED (a FAILED order's stock is released by
+-- catalog). An order that ran out of stock is never saved (409 before the save), so it is not in this table.
+SELECT coalesce(sum(oi.quantity) FILTER (WHERE o.status <> 'FAILED'), 0) AS held_units,
+       coalesce(sum(oi.quantity) FILTER (WHERE o.status = 'CONFIRMED'), 0) AS confirmed_units,
+       count(*) FILTER (WHERE o.status = 'CONFIRMED') AS confirmed_orders,
+       count(*) FILTER (WHERE o.status = 'PENDING') AS pending_orders,
+       count(*) FILTER (WHERE o.status = 'FAILED') AS failed_orders,
+       count(DISTINCT o.user_id) AS buyers
+FROM orders o JOIN order_items oi ON oi.order_id = o.id
+WHERE oi.product_id = :flash_id \gset
+-- Each k6 user buys the flash product once (one Idempotency-Key, sent once or twice). A second order for the same
+-- user = a duplicate the idempotency check let through. (The idempotency_keys primary key itself makes a duplicate
+-- (user_id, idem_key) row impossible, so counting those would prove nothing.)
+SELECT count(*) AS duplicate_buyers FROM (
+  SELECT o.user_id FROM orders o JOIN order_items oi ON oi.order_id = o.id
+  WHERE oi.product_id = :flash_id GROUP BY o.user_id HAVING count(*) > 1) d \gset
+-- A key stays IN_PROGRESS when the request died between claim and complete (todo: no short expiry yet).
+SELECT count(*) AS stuck_keys FROM idempotency_keys
+WHERE status = 'IN_PROGRESS' AND updated_at < now() - interval '1 minute' \gset
+SELECT count(*) AS order_outbox_old FROM outbox
+WHERE sent_at IS NULL AND created_at < now() - interval '1 minute' \gset
+SELECT count(*) AS order_outbox_unsent FROM outbox WHERE sent_at IS NULL \gset
+
+\connect payment_db
+SELECT count(*) AS payment_outbox_old FROM outbox
+WHERE sent_at IS NULL AND created_at < now() - interval '1 minute' \gset
+SELECT count(*) AS payment_outbox_unsent FROM outbox WHERE sent_at IS NULL \gset
+
+\echo
+\echo 'Flash product' :flash_sku '(id' :flash_id '), started with' :stock 'units'
+SELECT :'flash_available'::int AS available_now, :'held_units'::int AS held_by_orders,
+       :'confirmed_orders'::int AS confirmed, :'pending_orders'::int AS pending, :'failed_orders'::int AS failed,
+       :'buyers'::int AS buyers;
+
+SELECT name AS "check", actual, expected, CASE WHEN ok THEN 'PASS' ELSE 'FAIL' END AS result
+FROM (VALUES
+  ('catalog: products with available < 0', :'negative_rows', '0', :negative_rows = 0),
+  ('flash: available + units held by orders = start stock', (:flash_available + :held_units)::text, :'stock',
+     :flash_available + :held_units = :stock),
+  ('flash: confirmed units <= start stock', :'confirmed_units', '<= ' || :'stock', :confirmed_units <= :stock),
+  ('flash: users with more than one order', :'duplicate_buyers', '0', :duplicate_buyers = 0),
+  ('order: idempotency keys IN_PROGRESS > 1 min', :'stuck_keys', '0', :stuck_keys = 0),
+  ('order: outbox rows unsent > 1 min', :'order_outbox_old', '0', :order_outbox_old = 0),
+  ('payment: outbox rows unsent > 1 min', :'payment_outbox_old', '0', :payment_outbox_old = 0)
+) AS t(name, actual, expected, ok);
+\echo 'Outbox rows unsent right now (any age): order' :order_outbox_unsent ', payment' :payment_outbox_unsent
