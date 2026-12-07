@@ -5,7 +5,8 @@
 //   k6 run -e BASE_URL=https://<your-domain> -e RPS=100 loadtest/baseline.js            (PowerShell, repo root)
 //
 // Options (-e NAME=value): RPS (target requests per second, default 50), USERS (default 200), RAMP (default 1m),
-// HOLD (default 5m), MAX_VUS (default 400).
+// HOLD (default 5m), MAX_VUS (default 400), ORDER_PRODUCT_ID (failure drills, step 5.2: every order buys this one
+// product instead of a random LOAD- product, so verify-invariants.sh can check its stock exactly; unset = unchanged).
 //
 // setup(): registers USERS new users (random password per run) and logs them in, and picks product ids of the seeded
 // LOAD- products (scripts/vm/loadtest-seed.sh). Every request then carries a user's token, so the gateway's rate
@@ -28,6 +29,7 @@ const USERS = Number(__ENV.USERS || 200);
 const RAMP = __ENV.RAMP || '1m';
 const HOLD = __ENV.HOLD || '5m';
 const MAX_VUS = Number(__ENV.MAX_VUS || 400);
+const ORDER_PRODUCT_ID = __ENV.ORDER_PRODUCT_ID ? Number(__ENV.ORDER_PRODUCT_ID) : null;
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
 const LIST = 'GET /api/products';
@@ -119,6 +121,14 @@ export function setup() {
   if (productIds.length < 100) {
     fail(`only ${productIds.length} LOAD- products found: run scripts/vm/loadtest-seed.sh on the VM first`);
   }
+  if (ORDER_PRODUCT_ID !== null) {
+    const drill = http.get(`${BASE_URL}/api/products/${ORDER_PRODUCT_ID}`, { tags: { name: 'setup products' } });
+    if (drill.status !== 200 || !String(drill.json('sku')).startsWith('FLASH-')) {
+      fail(`ORDER_PRODUCT_ID ${ORDER_PRODUCT_ID}: HTTP ${drill.status}; expected a FLASH- product from `
+        + 'STOCK=100000 bash scripts/vm/flash-sale-seed.sh');
+    }
+    console.log(`setup: every order buys product ${ORDER_PRODUCT_ID} (${drill.json('sku')}, ${drill.json('available')} units)`);
+  }
   const first = http.get(`${BASE_URL}/api/products?size=20`, { tags: { name: 'setup products' } });
   const totalPages = first.json('totalPages');
 
@@ -140,7 +150,8 @@ export default function (data) {
     res = http.get(`${BASE_URL}/api/products/${id}`, { headers: auth, tags: { name: DETAIL } });
     check(res, { [`${DETAIL}: 200`]: (r) => r.status === 200 });
   } else {
-    const id = data.productIds[Math.floor(Math.random() * data.productIds.length)];
+    const id = ORDER_PRODUCT_ID !== null ? ORDER_PRODUCT_ID
+      : data.productIds[Math.floor(Math.random() * data.productIds.length)];
     res = http.post(`${BASE_URL}/api/orders`, JSON.stringify({ items: [{ productId: id, quantity: 1 }] }), {
       headers: { ...JSON_HEADERS, ...auth, 'Idempotency-Key': uuid() },
       tags: { name: ORDER },
@@ -199,7 +210,7 @@ export function handleSummary(data) {
   const result = {
     test: 'baseline',
     finishedAt: new Date().toISOString(),
-    config: { targetRps: RPS, users: USERS, ramp: RAMP, hold: HOLD, maxVus: MAX_VUS },
+    config: { targetRps: RPS, users: USERS, ramp: RAMP, hold: HOLD, maxVus: MAX_VUS, orderProductId: ORDER_PRODUCT_ID },
     achievedRps: Number(achieved.toFixed(2)),
     thresholdsFailed,
     metrics: data.metrics,
