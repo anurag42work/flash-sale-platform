@@ -779,5 +779,79 @@ The JSON files are saved in `loadtest\results\` (`*-flash-sale-<N>users.json`, `
 | verify: `no rows returned for \gset` | No FLASH- product, or `SKU=` misspelled: step 2 |
 | verify: total lag > 0 for minutes | A consumer is stuck: `dc logs --since 10m <service>` of that group's service, `scripts/dlt.sh topics` |
 
+## 17. Failure drills (step 5.2)
+What each drill does and what to expect: [docs/failure-drills.md](../failure-drills.md). Design:
+[decision 022](../decisions/022-failure-drills.md). Same windows as section 15 (VM-1, VM-2, LAPTOP, Browser).
+
+How long: ~15 min of setup, then ~10 min per drill (k6 setup 1 min + ramp 1 min + hold 6 min, then the checks).
+All 5 drills: ~1 hour. The five-day plan requires at least drills 2, 3 and 4; start with drill 1 (the gentlest).
+
+These drills stop, kill or slow real containers on the live system. Each script undoes its action on exit, also on
+Ctrl+C. Don't run two drills at the same time.
+
+### Step 1: prepare (as section 15)
+Section 15 steps 1-4: `dc` alias in VM-1 and VM-2, the **LOADTEST block** in `.env` + `deploy.sh` (k6 setup registers
+200 users), laptop closed down (`wsl --shutdown`). No `loadtest-seed.sh` needed: drill orders go to one drill product.
+The VM must run the commit with `scripts/drills/` (main after this step's PR is merged and deployed).
+
+### Step 2: one drill = VM-1 + LAPTOP (+ Browser)
+Replace `<N>` with the drill number and script name from the table below.
+
+**2a (VM-1):** a new drill product (100 000 units) and the "before" check:
+```bash
+STOCK=100000 bash /opt/flashsale/src/scripts/vm/flash-sale-seed.sh       # note product_id
+STOCK=100000 bash /opt/flashsale/src/scripts/vm/verify-invariants.sh      # expect all PASS; note the DLT counts
+```
+**2b (LAPTOP):** 100 RPS with a 6-minute hold, every order buying the drill product:
+```powershell
+k6 run -e BASE_URL=https://<DOMAIN> -e RPS=100 -e HOLD=6m -e ORDER_PRODUCT_ID=<product_id> loadtest/baseline.js
+```
+It prints `setup: every order buys product ...`, then the `baseline` progress line.
+
+**2c (VM-1):** **1 minute after the `baseline` progress line appears** (the ramp is over), start the drill:
+```bash
+bash /opt/flashsale/src/scripts/drills/<N>.sh
+```
+It prints a status line every 5 s, undoes the action, prints `RECOVERED` (or `NOT RECOVERED`), then the orders
+created during the drill by status and reason. Copy the whole output.
+
+| `<N>` | Drill | Takes about |
+|---|---|---|
+| `01-redis-stop` | Redis stopped 60 s | 2 min |
+| `02-kafka-stop` | Kafka stopped 120 s | 3-4 min |
+| `03-payment-slow` | payment provider 5000 ms for 120 s | 4 min (2 recreations of payment-service) |
+| `04-kill-order-service` | order-service killed, down 20 s | 2 min |
+| `05-postgres-restart` | Postgres restarted | 1-2 min |
+
+**2d (Browser):** during the drill, the Grafana panels listed for it in failure-drills.md (time range "Last 15
+minutes"). Note what you see, with times.
+
+**2e (LAPTOP):** when k6 ends, copy its block from `Baseline: target` to `thresholds`. Failing thresholds are
+expected during a drill; the numbers are what matter.
+
+**2f (VM-1):** 1 minute after k6 ended:
+```bash
+STOCK=100000 bash /opt/flashsale/src/scripts/vm/verify-invariants.sh
+```
+Wait 2 minutes, then the next drill from 2a (new drill product).
+
+### Step 3: back to normal, and what to send
+Section 15 step 7 (remove the LOADTEST block, redeploy, check). Then check nothing was left changed:
+```bash
+dc ps --format 'table {{.Name}}\t{{.Status}}'                                 # 11 containers, all healthy
+dc exec -T payment-service sh -c 'echo $PAYMENT_PROVIDER_LATENCY_MS'          # 100 (or your .env value)
+```
+Send, per drill: the drill script output, the k6 block, the `verify-invariants.sh` output after (and before, if a
+DLT count changed), your Grafana notes. Plus the output of step 3.
+
+### If something goes wrong
+| Symptom | Cause → fix |
+|---|---|
+| The script stopped with an error halfway | It undid its action on exit (`undoing the drill` line). Check with `dc ps`; start anything not running: `dc start <service>` |
+| `NOT RECOVERED after 300 s` (600 s for drill 2) | Keep the output. `dc ps`, then `dc logs --since 10m <service>` for the service that isn't healthy. An old outbox row: `dc logs --since 10m order-service \| grep 'not published yet' \| tail -3` |
+| Drill 3: `payment-service not healthy after 180 s` | It was recreated with the normal value on exit. `dc logs --since 5m payment-service` |
+| k6 setup: `ORDER_PRODUCT_ID ...: expected a FLASH- product` | Step 2a not run, or a typo in the id |
+| k6 setup: `register: HTTP 429` | LOADTEST block missing: section 15 steps 2-3 |
+
 ## What comes next
 - **Day 3 (3.3):** a k6 smoke test (`loadtest/smoke.js`) against the live URL.
