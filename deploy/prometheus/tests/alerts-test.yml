@@ -107,6 +107,38 @@ tests:
             exp_annotations:
               summary: "payment-service: circuit breaker paymentProvider is OPEN"
 
+  # ---- CircuitBreakerOpen while the provider stays slow (incident 018, failure drill 3) ----
+  # The breaker is OPEN, after 10 s it goes HALF_OPEN for a test call, the call fails, OPEN again. Scraped every 15 s,
+  # Prometheus sees "open" in most samples but not all: here 3 of every 4 (drill 3: open ~105 s of 125 s).
+  - interval: 15s
+    input_series:
+      - series: 'resilience4j_circuitbreaker_state{job="payment-service",name="paymentProvider",state="open"}'
+        values: '0 0 0 0  1 1 1 0  1 1 1 0  1 1 1 0  1 1 1 0  1 1 1 0  1 1 1 0'
+    alert_rule_test:
+      - eval_time: 3m          # flapping since minute 1: open 75 % of the time for 2 minutes
+        alertname: CircuitBreakerOpen
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: payment-service
+              name: paymentProvider
+              state: open
+            exp_annotations:
+              summary: "payment-service: circuit breaker paymentProvider is OPEN"
+
+  # ---- CircuitBreakerOpen: one short open period (30 s, e.g. a few failed calls) must not page ----
+  - interval: 15s
+    input_series:
+      - series: 'resilience4j_circuitbreaker_state{job="payment-service",name="paymentProvider",state="open"}'
+        values: '0 0 0 0  1 1 0 0  0 0 0 0  0 0 0 0'
+    alert_rule_test:
+      - eval_time: 1m30s
+        alertname: CircuitBreakerOpen
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: CircuitBreakerOpen
+        exp_alerts: []
+
   # ---- ServiceDown: scrape failing for 1 minute ----
   - interval: 1m
     input_series:

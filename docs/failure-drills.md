@@ -127,8 +127,9 @@ UTC): **as expected for users and data; the alert did not fire.**
   instead of keeping it PENDING for a later retry. Trade-off from incident 005 / decision 006: a fast, clear answer
   and stock back for others vs. lost orders.
 
-**Fix:** alert rule (todo): fire on "breaker open for most of the last N minutes" (e.g. `avg_over_time` of the open
-state) instead of "open continuously for 1 minute". To prove with a promtool test that flips open/half-open.
+**Fix:** [incident 018](incidents/018-breaker-alert-flapping.md): the rule now fires when the breaker was open in
+more than half of the last 2 minutes (`avg_over_time`, `for: 30s`) instead of "open continuously for 1 minute";
+proven with a promtool test that flips open/half-open. VM rerun of this drill after the deploy: to do.
 
 ---
 

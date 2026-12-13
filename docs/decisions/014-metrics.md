@@ -34,7 +34,7 @@ bottleneck fixes (incidents 006-009) can be measured instead of guessed. All of 
 | HighErrorRate | 5xx / all requests per service > 2 % (without `/actuator/**`) | 5m |
 | HighLatencyP95 | `histogram_quantile(0.95, ...)` per service > 0.5 s | 5m |
 | KafkaConsumerLagHigh | `max by (job) (records_lag_max)` > 1000 | 5m |
-| CircuitBreakerOpen | `resilience4j_circuitbreaker_state{state="open"} == 1` | 1m |
+| CircuitBreakerOpen | `avg_over_time(resilience4j_circuitbreaker_state{state="open"}[2m]) > 0.5` (was `== 1` for 1m: never fired, [incident 018](../incidents/018-breaker-alert-flapping.md)) | 30s |
 | ServiceDown (not in the plan, added) | `up == 0` | 1m |
 
 ## Choices
