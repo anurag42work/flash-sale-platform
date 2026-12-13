@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Fixed** (tests green, 2026-12-13). VM proof (drills 4 and 5 rerun after the deploy): to do |
+| Status | **Fixed and proven on the VM** (drills 4 and 5 rerun 2026-12-13, `60edf59`). Left open: a connection that breaks *during* a request still gives 500 (3 requests in drill 4; 502 → todo) |
 | Services | gateway-service (downstream service unreachable), order / catalog / payment `ApiExceptionHandler` (database connection lost) |
 | Found by | Failure drills 4 and 5 (step 5.2), [docs/failure-drills.md](../failure-drills.md) |
 | Branch | found on `test/drill-results`; tests + fix on `incident/017-unavailable-503` |
@@ -95,5 +95,23 @@ Choices and alternatives: [decision 023](../decisions/023-unavailable-is-503.md)
 | Tests: gateway, refused / unknown host | 500 / 500 | **503 / 503**, `Retry-After: 5`, ProblemDetail without internal addresses |
 | Tests: order + catalog handler, connection lost (2 chains each) | 500 | **503** `SERVICE_UNAVAILABLE`, `Retry-After: 1` |
 | Tests: unique violation (23505) | 500 | 500 (guard) |
-| Drill 4: status of orders while order-service is down | 443 × **500** | _to measure after the deploy_ |
-| Drill 5: "Unexpected error" lines / 503 | **4** (most likely 2 of them HTTP 500, see correction) / 7 | _to measure after the deploy_ |
+| Drill 4: Nginx status codes while order-service is down (minute 20:45 IST) | 443 × **500** | **419 × 503, 0 × 500** (gateway log: 419 × "Service unreachable") |
+| Drill 4: requests in flight at the SIGKILL (20:44:58 IST) | (inside the 443) | **3 × 500** (see below) |
+| Drill 4: k6 orders | 11.50 % errors, p95 2040 ms | 10.82 % errors, p95 2039 ms (still failing while down: only the status changed) |
+| Drill 5: HTTP 500 / 503 (Nginx, 20:58-20:59 IST) | most likely 2 / 7 | **0 / 21** (logs: 5 "Database connection lost" + 16 "No database connection available" = 21) |
+| Drill 5: k6 | 0.02 % errors | 0.05 % errors, all thresholds passed |
+
+**VM proof (2026-12-13, `60edf59`, 100 RPS, `baseline.js` with one drill product per drill):**
+- Drill 4 (`docker kill` order-service 15:14:58Z, healthy again 15:15:47Z), product 430016:
+  `sudo awk '$4 ~ /13\/Dec\/2026:20:45/ {print $9}' /var/log/nginx/access.log | sort | uniq -c` → 5413 × 200,
+  184 × 202, **419 × 503**; `dc logs gateway-service | grep -c 'Service unreachable'` → **419**.
+- Drill 5 (`docker compose restart postgres` 15:28:20Z), product 430018: Nginx 10 600 × 200, 1130 × 202,
+  **21 × 503**, no 500; `grep 'Unexpected error' | grep -vc 'scheduled task'` → **0**.
+
+**Still 500: a connection that breaks during a request.** The minute before the 419 × 503 had **3 × 500**, all
+`POST /api/orders` at **20:44:58 IST = 15:14:58Z**, the second of the SIGKILL. The gateway logged 2 × `Connection
+prematurely closed BEFORE response` and 1 × `Connection reset`: these requests had already reached order-service
+when it died. That's not "can't reach" (`ConnectException`, which this fix maps to 503) and correctly not mapped to
+503: the outcome is **unknown** (two of them had already claimed their Idempotency-Key, see failure-drills.md drill
+4, and one unit of stock was reserved without an order). The fitting answer is **502 Bad Gateway**; the client then
+looks up its order with the same Idempotency-Key. → todo.

@@ -10,7 +10,9 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
   crashes between reserve and commit, so the stock stays reserved with no order. The reconciliation job (2.6) can't
   see these (there is no order row). Fix: reservations with a TTL in catalog (reserved_until + a sweeper), confirmed
   by the order. → Continuation plan. **Proven on the VM: [incident 015](incidents/015-reservation-timeout-leak.md)**
-  (28 of 100 units lost at 200 shoppers, 2026-12-04); fix planned in C2.
+  (28 of 100 units lost at 200 shoppers, 2026-12-04); fix planned in C2. **The crash form too:** failure drill 4
+  rerun (2026-12-13 15:14:58Z, [failure-drills.md](failure-drills.md#reruns-after-the-fixes-2026-12-13-60edf59)):
+  1 unit lost when order-service was killed with requests in flight.
 - [ ] **A payment timeout is not proof that nobody was charged** (source: step 2.5). Payments FAILED with
   `PROVIDER_UNAVAILABLE` may have been charged by a real provider after we gave up. Needs a reconciliation job that
   asks the provider for the final status (refund or confirm) and/or provider webhooks. The 2.6 job only asks
@@ -31,6 +33,18 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
   `complete()` finds no connection (2 s), the key stays `IN_PROGRESS` until the 24 h cleanup; a retry with the same key
   gets 409. No duplicate order, but the client never gets the stored 202 when the order did commit. Fix: claim-row
   lease (`updated_at` older than N minutes = reclaimable) and store the response in the order transaction. → Continuation plan.
+  **Also after a crash, seen on the VM:** failure drill 4 rerun (2026-12-13) left 2 keys `IN_PROGRESS`, created at
+  15:14:58.006Z/.011Z = the second order-service was killed (same fix; see also the Low item from step 1.7).
+- [ ] **A connection broken mid-request answers 500** (source: failure drill 4 rerun, 2026-12-13). 3 ×
+  `POST /api/orders` at the SIGKILL second: gateway `Connection prematurely closed BEFORE response` (2) /
+  `Connection reset` (1) → 500. Not incident 017's case (the service was reachable) and not 503 (the outcome is
+  unknown: one unit was already reserved). Fix: map these in the gateway to **502 Bad Gateway** (client checks its
+  order with the same Idempotency-Key). → after step 5.2, plan with the user.
+- [ ] **A deploy doesn't load changed alert rules** (source: incident 018 VM proof, 2026-12-13). Prometheus reads
+  `deploy/prometheus/` only at start; `deploy.sh` doesn't restart or reload it (it had been up 13 days), so the
+  new `CircuitBreakerOpen` rule was loaded by hand (`dc kill -s HUP prometheus`). Fix: in `deploy.sh`, send SIGHUP
+  to Prometheus after the checkout (or restart it when `deploy/prometheus/` changed) and check `/api/v1/rules`.
+  → next small step, plan with the user.
 - [ ] **Gateway has no circuit breaker per route** (Day 1 review). The 500 part is fixed
   ([incident 017](incidents/017-unavailable-dependency-500.md): 503 + Retry-After when a service can't be reached,
   services 503 on a lost DB connection). Still: while a service is down every request waits the 2 s connect timeout
@@ -49,8 +63,11 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
   tested (decision 011 section 10). (source: Deploy runs 49085822960 and 49094408780, merges of PRs #42/#43: **429
   Too Many Requests** on the first file, `spring-boot-starter-parent:pom:3.5.16`; re-runs passed.)
 - [ ] **CI `stack` job still builds its images with Maven inside Docker** (source: decision 011 section 10). Same
-  429 risk on every PR, not seen so far. Fix if it happens: build the stack images from the test job's jars too
-  (the stack job then waits for the test job, ~7 min). → when it happens.
+  429 risk on every PR. **Seen once:** CI 49100231389 (PR #45, 2026-12-13), auth-service image build failed in the
+  `mvn package` step ~40 s in; Maven's error isn't in the log (`compose build --quiet` + `mvn -q`), so 429 is likely
+  but not proven; the re-run passed. Fix if it happens again: build the stack images from the test job's jars too
+  (the stack job then waits for the test job, ~7 min), and drop `--quiet` so the cause is visible. → when it
+  happens again.
 - [x] **Every image build downloads Maven from Maven Central** → **Done** (branch build/maven-image, 2026-12-02):
   build stage `FROM maven:3.9.16-eclipse-temurin-21`, decision 011 section 9. (source: Deploy run 46474498562, 2026-11-30: all 5
   `publish` jobs failed on `wget: Failed to fetch .../apache-maven-3.9.16-bin.zip`; a re-run passed). The wrapper's
