@@ -4,6 +4,7 @@
 #
 #   STOCK=100 bash /opt/flashsale/src/scripts/vm/verify-invariants.sh            (newest FLASH- product)
 #   STOCK=100 SKU=FLASH-20261204-101500 bash /opt/flashsale/src/scripts/vm/verify-invariants.sh
+#   STOCK=100000 ONE_ORDER_PER_USER=0 bash ...                  (failure drills: users buy many times, step 5.2)
 #
 # Read-only. Part 1: scripts/verify-invariants.sql in the postgres container (stock, duplicates, stuck keys, outbox).
 # Part 2: Kafka in the kafka container: consumer lag of every group (expect 0 when quiet) and the message count of
@@ -15,6 +16,7 @@ ROOT=${ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}
 ENV_FILE=${ENV_FILE:-/opt/flashsale/.env}
 STOCK=${STOCK:-100}
 SKU=${SKU:-}
+ONE_ORDER_PER_USER=${ONE_ORDER_PER_USER:-1}
 BOOTSTRAP=localhost:9092
 BIN=/opt/kafka/bin
 
@@ -26,11 +28,12 @@ kafka() { compose exec -T -e KAFKA_HEAP_OPTS=-Xmx128m kafka "$@"; }
 
 [[ "$STOCK" =~ ^[0-9]+$ ]] || die "STOCK must be a number"
 [[ -z "$SKU" || "$SKU" =~ ^FLASH-[0-9-]+$ ]] || die "SKU must look like FLASH-20261204-101500"
+[[ "$ONE_ORDER_PER_USER" =~ ^[01]$ ]] || die "ONE_ORDER_PER_USER must be 1 (flash sale) or 0 (drills)"
 
 failed=0
 
 log "Databases (scripts/verify-invariants.sql)"
-if ! sql_out=$(compose exec -T postgres psql -X -q -U postgres -d catalog_db -v stock="$STOCK" -v sku="$SKU" \
+if ! sql_out=$(compose exec -T postgres psql -X -q -U postgres -d catalog_db -v stock="$STOCK" -v sku="$SKU" -v one_order="$ONE_ORDER_PER_USER" \
     < "$ROOT/scripts/verify-invariants.sql" 2>&1); then
   printf '%s\n' "$sql_out"
   die "SQL check stopped (\"no rows returned for \\gset\" = no FLASH- product: run flash-sale-seed.sh first)"

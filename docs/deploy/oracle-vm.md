@@ -800,7 +800,7 @@ Replace `<N>` with the drill number and script name from the table below.
 **2a (VM-1):** a new drill product (100 000 units) and the "before" check:
 ```bash
 STOCK=100000 bash /opt/flashsale/src/scripts/vm/flash-sale-seed.sh       # note product_id
-STOCK=100000 bash /opt/flashsale/src/scripts/vm/verify-invariants.sh      # expect all PASS; note the DLT counts
+STOCK=100000 ONE_ORDER_PER_USER=0 bash /opt/flashsale/src/scripts/vm/verify-invariants.sh   # expect all PASS; note the DLT counts
 ```
 **2b (LAPTOP):** 100 RPS with a 6-minute hold, every order buying the drill product:
 ```powershell
@@ -831,8 +831,14 @@ expected during a drill; the numbers are what matter.
 
 **2f (VM-1):** 1 minute after k6 ended:
 ```bash
-STOCK=100000 bash /opt/flashsale/src/scripts/vm/verify-invariants.sh
+STOCK=100000 ONE_ORDER_PER_USER=0 bash /opt/flashsale/src/scripts/vm/verify-invariants.sh
 ```
+(`ONE_ORDER_PER_USER=0`: baseline users buy many times, so the flash sale's "one order per user" check is skipped.
+Without it that row FAILs with 200, which is not a finding.)
+
+**Collect the evidence before anything redeploys.** `deploy.sh` (also when removing the LOADTEST block) recreates the
+containers and their logs are gone. If a drill shows errors, read the service logs and Nginx's log first. Nginx logs
+in the VM's time zone (IST, UTC+05:30) and logs a request when it ends; the drill scripts print UTC.
 Wait 2 minutes, then the next drill from 2a (new drill product).
 
 ### Step 3: back to normal, and what to send

@@ -31,9 +31,34 @@ Every drill runs with the same load and the same checks:
 `sum by (cache, result) (rate(catalog_cache_requests_total[1m]))` (result="error" during the outage), dashboard 1
 (error rate, p95).
 
-**Observed:** _(from the run)_
+**Observed:** run twice, same result. **While Redis was down: as expected. After Redis came back: requests hung
+for up to 20 s → [incident 016](incidents/016-gateway-redis-reconnect-hang.md).**
 
-**Fix:** _(if needed)_
+Run 2 (2026-12-13, `cb2a57b`, drill product 420011; Redis down 05:36:24-05:37:25 UTC, healthy 05:37:32), the clean
+one:
+- While down: ~100 rate-limiter timeouts per second (= every request at 100 RPS) in the gateway, each followed by
+  `Error calling rate limiter lua`: **fail open after 500 ms, as designed**. Catalog: 8 × "Product cache: Redis not
+  available, reading from the database" (it logs at most every 10 s): its fallback worked.
+- After the start: the gateway's Redis client **did not try to reconnect for 82 s** (attempts 05:36:24, :30, :42, :59,
+  then 05:38:21), and reconnected only at **05:38:56**, 91 s after Redis was back.
+- Users: **1074 × 504** in Nginx, for requests that started ~05:37:1x-05:38:0x and hung until Nginx's 20 s timeout;
+  in those 10-second slots almost every request was a 504, and only 128-272 requests per 10 s got through (normal:
+  1000) because k6's 400 VUs were all stuck. k6: 4.66 % errors, p99 20 078 ms, 82.6 of 100 RPS, 6274 dropped (a short
+  network drop on the laptop also caused a few `unreachable network` errors; the 504s are server-side).
+- Drill script: containers healthy, outbox never older than 1 s, no stuck keys; RECOVERED 7 s after the start by its
+  definition (containers + outbox): **that definition missed the user-facing problem**. Orders during the drill:
+  467 CONFIRMED, 54 declined.
+- Data after: stock conserved (97 121 + 2879 = 100 000), lag 0, DLT 0.
+
+Run 1 (2026-12-12, drill product 410009; plus a few seconds of outage ~11:03:48 from an attempt stopped with Ctrl+C,
+whose undo trap started Redis again): the same pattern, **1081 × 504** for requests started ~11:05:40-11:06:40, after
+Redis was back at 11:05:52; 5462 rate-limiter timeouts while down.
+
+The check "users with more than one order" FAILED (200) in every drill: not a finding. That check is for the flash
+sale (one order per user); baseline users buy many times. Fixed: `ONE_ORDER_PER_USER=0` skips it for drills.
+
+**Fix:** incident 016 (planned). Also: the drill's recovery check should include user-facing errors, not only
+containers and the outbox (todo).
 
 ---
 
@@ -52,9 +77,19 @@ Every drill runs with the same load and the same checks:
 **Watch in Grafana:** dashboard 3 (outbox_pending order + payment, consumer lag), dashboard 1 (orders p95: should not
 move much).
 
-**Observed:** _(from the run)_
+**Observed** (2026-12-12, `cb2a57b`, drill product 410010; Kafka stopped 16:16:21-16:18:24 UTC): **as expected.**
+- **Users noticed nothing**: k6 100.0 RPS, 0 dropped, **0 errors**, p95 130 ms (orders p95 145 ms), all thresholds
+  passed.
+- Order outbox grew by ~10 rows/s to **1380 unsent** (oldest 138 s); PENDING orders grew the same way; the payment
+  outbox kept its 7 rows from the moment Kafka stopped.
+- Kafka healthy ~20 s after the start; the order outbox then drained from 1380 to 104 rows in ~13 s.
+  **RECOVERED 32 s after Kafka was started** (158 s after the drill began).
+- Orders created during the drill (at the end of the script): 372 CONFIRMED, 44 declined, 1164 still PENDING; all
+  decided by the after-check (PENDING 0).
+- Data after: stock conserved (96 523 + 3477 = 100 000), lag 0, **DLT 0**, no stuck keys (the duplicate-buyer FAIL is
+  the check mismatch described under drill 1).
 
-**Fix:** _(if needed)_
+**Fix:** none needed. This is the transactional outbox (incident 003) doing its job.
 
 ---
 
@@ -75,9 +110,25 @@ move much).
 **Watch in Grafana:** dashboard 4 (Resilience4j: breaker state, calls by outcome), dashboard 5 (orders failed by
 reason), Prometheus alerts page.
 
-**Observed:** _(from the run)_
+**Observed** (2026-12-13, `cb2a57b`, drill product 420012, k6 hold 8 min; payment-service slow 06:03:19-06:05:24
+UTC): **as expected for users and data; the alert did not fire.**
+- **Users noticed nothing**: k6 100.0 RPS, 0 dropped, **0 errors**, p95 64 ms (orders p95 89 ms).
+- **Circuit breaker worked**: open ~**105 s** of the 125 s slow window (`resilience4j_circuitbreaker_state{state="open"}`
+  over 1 h, 15 s steps). PENDING orders stayed at 2-30 during the window: orders failed fast instead of waiting 5 s
+  each. A backlog of 299 PENDING (left by the first recreation) drained to 21 in ~12 s.
+- Orders created since the drill started: **1570 FAILED `PAYMENT_PROVIDER_UNAVAILABLE`**, 110 CONFIRMED, 11 declined,
+  260 PENDING at the script's end (all decided by the after-check: PENDING 0).
+- Data after: stock conserved (96 815 + 3185 = 100 000: the stock of all 1907 failed orders came back), lag 0,
+  DLT 0. RECOVERED 33 s after the switch back (payment-service restart ~33 s; the consumer then caught up).
+- **Alert `CircuitBreakerOpen` reached only `pending`, never `firing`** (`max_over_time(ALERTS{alertname=
+  "CircuitBreakerOpen"}[1h])`): the breaker's half-open probe every 10 s restarts the rule's 1-minute `for:` timer.
+  Nobody would have been paged during a 2-minute provider outage.
+- Design note (not a bug): a slow provider **fails** the order (stock released, the customer must order again)
+  instead of keeping it PENDING for a later retry. Trade-off from incident 005 / decision 006: a fast, clear answer
+  and stock back for others vs. lost orders.
 
-**Fix:** _(if needed)_
+**Fix:** alert rule (todo): fire on "breaker open for most of the last N minutes" (e.g. `avg_over_time` of the open
+state) instead of "open continuously for 1 minute". To prove with a promtool test that flips open/half-open.
 
 ---
 
@@ -97,9 +148,22 @@ reason), Prometheus alerts page.
 
 **Watch in Grafana:** dashboard 1 (order errors, gateway 5xx), dashboard 3 (outbox, lag).
 
-**Observed:** _(from the run)_
+**Observed** (2026-12-13, `cb2a57b`, drill product 420013; killed 06:27:03 UTC, started 06:27:27, healthy
+06:27:54): **no data lost; users got 500 instead of 503.**
+- Users: **orders 11.50 % errors** (~450 requests ≈ 10 orders/s × ~45 s), orders p95 2040 ms; **product reads 0
+  errors**: the failure stayed on the order path. 100.0 RPS, 0 dropped.
+- **Every failed order was a 500** (Nginx: 443 × 500 in 11:57:0x-11:57:4x IST), each after ~2 s (= the gateway's
+  `connect-timeout: 2000`). A missing downstream service is "temporarily unavailable" (503 + `Retry-After`), not
+  "server error": **→ [incident 017](incidents/017-unavailable-dependency-500.md)**. (Open since Day 1: "gateway
+  returns 500 when a downstream service is down".)
+- Outbox: 4 rows committed just before the kill waited (oldest 44 s) and were published after the restart:
+  committed = safe. RECOVERED 51 s after the kill (~27 s of it JVM start after the `start`).
+- Data after: **stock conserved** (96 911 + 3089 = 100 000), **0 stuck idempotency keys**, lag 0, DLT 0.
+- **Not seen** (not "impossible"): stock reserved without an order (the crash form of incident 015) and keys left
+  IN_PROGRESS. Both need the kill to land inside one order's ~50 ms between reserve and save, or between claim and
+  complete; at ~10 orders/s that window holds about 0-1 orders at any moment.
 
-**Fix:** _(if needed)_
+**Fix:** incident 017 (planned).
 
 ---
 
@@ -118,17 +182,43 @@ reason), Prometheus alerts page.
 To split 503 from 500 afterwards: `dc logs --since 15m <service> | grep -c 'No database connection available'` vs
 `grep -c 'Unexpected error'`.
 
-**Observed:** _(from the run)_
+**Observed** (2026-12-13, `cb2a57b`, drill product 420014; restart 06:44:49 UTC, Postgres healthy within ~11 s):
+**recovered by itself; 4 requests got 500.**
+- Users: **0.02 % errors** (orders 0 %, product reads 0.02-0.05 %), p95 99 ms, 100.0 RPS, 0 dropped, all thresholds
+  passed. No service restarted; Hikari replaced the broken connections by itself.
+- Server side: **7 × "No database connection available"** (→ 503 `SERVICE_BUSY`, the incident 008 design) and
+  **4 × "Unexpected error" (→ 500)**: `JpaSystemException` in order, catalog (×2) and payment-service; root causes
+  3 × `java.sql.SQLException: Connection is closed` (a pooled connection broken by the restart) and 1 ×
+  `PSQLException: FATAL: terminating connection due to administrator command` (SQLState 57P01, Postgres shutting
+  down), with `Unable to rollback against JDBC Connection` on top. Incident 008 maps only Hikari's pool timeout to
+  503; a connection that dies under a request falls through to 500 **→ [incident 017](incidents/017-unavailable-dependency-500.md)**.
+- Kafka listeners retried instead of dead-lettering: **DLT 0**. Data after: stock conserved (96 597 + 3403 =
+  100 000), no stuck keys, lag 0. RECOVERED 38 s after the restart command.
 
-**Fix:** _(if needed)_
+**Fix:** incident 017 (planned).
 
 ---
 
 ## Summary
 | Drill | Users saw | Data after (invariants) | Recovery time | Finding |
 |---|---|---|---|---|
-| 1 Redis stop | | | | |
-| 2 Kafka stop | | | | |
-| 3 Payment slow | | | | |
-| 4 order-service kill | | | | |
-| 5 Postgres restart | | | | |
+| 1 Redis stop (twice) | while down: nothing (fail open, +500 ms). **After Redis was back: ~1080 × 504 after 20 s** (both runs) | correct | containers 7 s; gateway's Redis client reconnected 91 s after Redis | **Incident 016** |
+| 2 Kafka stop 120 s | nothing: 0 errors, p95 130 ms | correct, DLT 0 | 32 s after Kafka start (1380 events drained) | none: the outbox works |
+| 3 Payment 5 s for 125 s | nothing: 0 errors; 1570 orders FAILED fast (breaker open ~105 s) | correct, stock released | 33 s | **Alert stayed `pending`**, never fired |
+| 4 order-service killed | orders 11.5 % errors for ~51 s, **as 500**; reads unaffected | correct, nothing lost, 0 stuck keys | 51 s | **Incident 017** |
+| 5 Postgres restart | 0.02 % errors (7 × 503, **4 × 500**) | correct, DLT 0 | 38 s | **Incident 017** |
+
+k6 results (`baseline.js`, 100 RPS): warm-up runs after a deploy, not compared:
+[12-12 1057Z](../loadtest/results/2026-12-12-1057Z-baseline-100rps.json),
+[12-12 1502Z](../loadtest/results/2026-12-12-1502Z-baseline-100rps.json),
+[12-13 0532Z](../loadtest/results/2026-12-13-0532Z-baseline-100rps.json). Drills: 1 run 1
+[12-12 1110Z](../loadtest/results/2026-12-12-1110Z-baseline-100rps.json), 1 run 2
+[12-13 0542Z](../loadtest/results/2026-12-13-0542Z-baseline-100rps.json), 2
+[12-12 1621Z](../loadtest/results/2026-12-12-1621Z-baseline-100rps.json), 3
+[12-13 0610Z](../loadtest/results/2026-12-13-0610Z-baseline-100rps.json), 4
+[12-13 0633Z](../loadtest/results/2026-12-13-0633Z-baseline-100rps.json), 5
+[12-13 0650Z](../loadtest/results/2026-12-13-0650Z-baseline-100rps.json).
+
+**Overall:** in all five drills no data was lost or duplicated, and nothing went to a dead-letter topic. Users saw
+problems in three: a hang after a Redis restart (016), and the wrong status for an unavailable dependency (017).
+One monitoring gap: the circuit-breaker alert never fired.

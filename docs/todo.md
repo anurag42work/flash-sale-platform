@@ -9,7 +9,8 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
   transaction now releases its reservations. Still open: catalog times out *after* reserving, or order-service
   crashes between reserve and commit, so the stock stays reserved with no order. The reconciliation job (2.6) can't
   see these (there is no order row). Fix: reservations with a TTL in catalog (reserved_until + a sweeper), confirmed
-  by the order. → Continuation plan.
+  by the order. → Continuation plan. **Proven on the VM: [incident 015](incidents/015-reservation-timeout-leak.md)**
+  (28 of 100 units lost at 200 shoppers, 2026-12-04); fix planned in C2.
 - [ ] **A payment timeout is not proof that nobody was charged** (source: step 2.5). Payments FAILED with
   `PROVIDER_UNAVAILABLE` may have been charged by a real provider after we gave up. Needs a reconciliation job that
   asks the provider for the final status (refund or confirm) and/or provider webhooks. The 2.6 job only asks
@@ -32,9 +33,18 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
   lease (`updated_at` older than N minutes = reclaimable) and store the response in the order transaction. → Continuation plan.
 - [ ] **Gateway returns 500 when a downstream service is down** (connection refused) and has no circuit breaker.
   Timeouts are done (2.9: connect 2 s, response 15 s → 504). Still: map refused connections to a 503 ProblemDetail and add
-  Spring Cloud CircuitBreaker per route. → Day 3.
+  Spring Cloud CircuitBreaker per route. → Day 3. **Reproduced in failure drill 4 (443 × 500, 2026-12-13), together
+  with services answering 500 for a lost DB connection (drill 5): [incident 017](incidents/017-unavailable-dependency-500.md).**
+- [ ] **`CircuitBreakerOpen` alert never fires while the provider is slow** (source: failure drill 3, 2026-12-13). The
+  breaker was open ~105 s of 125 s but the alert stayed `pending`: the half-open probe every 10 s restarts the rule's
+  `for: 1m`. Alert on "open most of the last N minutes" (`avg_over_time` of the open state) instead; promtool test
+  with an open/half-open flip. → after step 5.2.
+- [ ] **Drill "RECOVERED" ignores user errors** (source: failure drill 1, 2026-12-13). The drill printed RECOVERED 7 s
+  after Redis came back while users got 504s for another ~70 s (incident 016). Add a user-facing check (e.g. gateway
+  5xx rate from Prometheus) to `wait_recovered`. → with the incident 016 fix.
 - [ ] **Rate limiter running open unnoticed** (source: step 2.7). With Redis down, limits are off (fail open, by design).
-  Alert on Redis being unreachable / limiter errors. → Day 4 (step 4.1).
+  Alert on Redis being unreachable / limiter errors. → Day 4 (step 4.1). Drill 1 (2026-12-13) also showed the limiter
+  hanging requests after a Redis restart: [incident 016](incidents/016-gateway-redis-reconnect-hang.md).
 - [ ] **No alert when messages land on a DLT** (source: step 2.4). Add a metric (DLT end offsets or a counter in
   the recoverer) and a Grafana alert. → Day 4 (step 4.1).
 - [x] **Every image build downloads Maven from Maven Central** → **Done** (branch build/maven-image, 2026-12-02):
