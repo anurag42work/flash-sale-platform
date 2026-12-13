@@ -193,6 +193,9 @@ To split 503 from 500 afterwards: `dc logs --since 15m <service> | grep -c 'No d
   `PSQLException: FATAL: terminating connection due to administrator command` (SQLState 57P01, Postgres shutting
   down), with `Unable to rollback against JDBC Connection` on top. Incident 008 maps only Hikari's pool timeout to
   503; a connection that dies under a request falls through to 500 **→ [incident 017](incidents/017-unavailable-dependency-500.md)**.
+  Correction: the grep also counts Spring's "Unexpected error occurred in scheduled task" (outbox relays): payment's
+  line was its relay (no HTTP handler), order's most likely too (k6: 0 % order errors). User-facing 500s: most
+  likely catalog's 2 product reads.
 - Kafka listeners retried instead of dead-lettering: **DLT 0**. Data after: stock conserved (96 597 + 3403 =
   100 000), no stuck keys, lag 0. RECOVERED 38 s after the restart command.
 
@@ -207,7 +210,7 @@ To split 503 from 500 afterwards: `dc logs --since 15m <service> | grep -c 'No d
 | 2 Kafka stop 120 s | nothing: 0 errors, p95 130 ms | correct, DLT 0 | 32 s after Kafka start (1380 events drained) | none: the outbox works |
 | 3 Payment 5 s for 125 s | nothing: 0 errors; 1570 orders FAILED fast (breaker open ~105 s) | correct, stock released | 33 s | **Alert stayed `pending`**, never fired |
 | 4 order-service killed | orders 11.5 % errors for ~51 s, **as 500**; reads unaffected | correct, nothing lost, 0 stuck keys | 51 s | **Incident 017** |
-| 5 Postgres restart | 0.02 % errors (7 × 503, **4 × 500**) | correct, DLT 0 | 38 s | **Incident 017** |
+| 5 Postgres restart | 0.02 % errors (7 × 503, **~2 × 500** on product reads; 4 error log lines incl. scheduled relays) | correct, DLT 0 | 38 s | **Incident 017** |
 
 k6 results (`baseline.js`, 100 RPS): warm-up runs after a deploy, not compared:
 [12-12 1057Z](../loadtest/results/2026-12-12-1057Z-baseline-100rps.json),

@@ -13,12 +13,17 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.flashsale.catalog.product.ProductDtos.ProductResponse;
 import java.math.BigDecimal;
+import java.sql.SQLException;
+import org.hibernate.TransactionException;
+import org.hibernate.exception.GenericJDBCException;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
 import org.springframework.http.MediaType;
+import org.springframework.orm.jpa.JpaSystemException;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 /** HTTP layer only: validation, admin checks, paging/sort parameters, ProblemDetail. Service is mocked. */
@@ -115,6 +120,45 @@ class ProductControllerTest {
                 .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON))
                 .andExpect(jsonPath("$.detail").value("Unexpected error, please try again later"))
                 .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("db-host"))));
+    }
+
+    /**
+     * Incident 017 (failure drill 5, Postgres restarted): catalog answered 500 twice on product reads. The chain is
+     * the one order-service's DatabaseConnectionLostIT measured: the rollback on the broken connection fails and
+     * replaces the first error. A temporary outage → 503 + Retry-After, not 500.
+     */
+    @Test
+    void connectionLostDuringTheRequestReturns503() throws Exception {
+        given(products.get(anyLong())).willThrow(new JpaSystemException(new TransactionException(
+                "Unable to rollback against JDBC Connection", new SQLException("Connection is closed"))));
+
+        expect503(mvc.perform(get("/api/products/1")));
+    }
+
+    /** Drill 5, the other case: Postgres ended the session while the product query ran (57P01 admin_shutdown). */
+    @Test
+    void sessionEndedByTheServerReturns503() throws Exception {
+        given(products.get(anyLong())).willThrow(new JpaSystemException(new GenericJDBCException(
+                "JDBC exception executing SQL [select ... from products ...]",
+                new SQLException("FATAL: terminating connection due to administrator command", "57P01"))));
+
+        expect503(mvc.perform(get("/api/products/1")));
+    }
+
+    /** Guard: a real SQL error (here a unique violation, SQLState 23505) is a bug, and stays a 500. */
+    @Test
+    void otherSqlErrorStays500() throws Exception {
+        given(products.get(anyLong())).willThrow(new JpaSystemException(new GenericJDBCException(
+                "could not execute statement", new SQLException("duplicate key value", "23505"))));
+
+        mvc.perform(get("/api/products/1")).andExpect(status().isInternalServerError());
+    }
+
+    private static void expect503(ResultActions result) throws Exception {
+        result.andExpect(status().isServiceUnavailable())
+                .andExpect(header().string("Retry-After", "1"))
+                .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.code").value("SERVICE_UNAVAILABLE"));
     }
 
     private static MockHttpServletRequestBuilder asUser(MockHttpServletRequestBuilder request, String roles) {
