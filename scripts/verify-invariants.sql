@@ -2,7 +2,8 @@
 -- also checks Kafka. Read-only: SELECTs only.
 --
 -- psql variables (-v): stock = units the flash product started with (flash-sale-seed.sh STOCK, default 100),
--- sku = the flash product's SKU ('' = the newest FLASH- product).
+-- sku = the flash product's SKU ('' = the newest FLASH- product), one_order = 1 when every user buys the product at
+-- most once (flash sale), 0 when users buy it many times (failure drills: baseline.js users) = duplicate check skipped.
 -- One database per service, so no SQL joins across them: each value is read with \gset in its own database and
 -- compared at the end. Run it when the system is quiet (>= 1 minute after the run): a FAILED order's stock comes back
 -- through Kafka (order.failed -> catalog), so right after the run the stock sum can still be in flight.
@@ -59,7 +60,8 @@ FROM (VALUES
   ('flash: available + units held by orders = start stock', (:flash_available + :held_units)::text, :'stock',
      :flash_available + :held_units = :stock),
   ('flash: confirmed units <= start stock', :'confirmed_units', '<= ' || :'stock', :confirmed_units <= :stock),
-  ('flash: users with more than one order', :'duplicate_buyers', '0', :duplicate_buyers = 0),
+  ('flash: users with more than one order', :'duplicate_buyers',
+     CASE WHEN :one_order = 1 THEN '0' ELSE 'skipped' END, :one_order = 0 OR :duplicate_buyers = 0),
   ('order: idempotency keys IN_PROGRESS > 1 min', :'stuck_keys', '0', :stuck_keys = 0),
   ('order: outbox rows unsent > 1 min', :'order_outbox_old', '0', :order_outbox_old = 0),
   ('payment: outbox rows unsent > 1 min', :'payment_outbox_old', '0', :payment_outbox_old = 0)
