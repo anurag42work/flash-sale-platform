@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Reproduced** on the VM (failure drill 3, 2026-12-13) and in a promtool test. Fix: next commit |
+| Status | **Fixed** (promtool test green). VM proof (drill 3 rerun after the deploy): to do |
 | Service | Prometheus alert rule `CircuitBreakerOpen` (`deploy/prometheus/rules/alerts.yml`), payment-service breaker `paymentProvider` |
 | Found by | Failure drill 3 (step 5.2), [docs/failure-drills.md](../failure-drills.md) |
 | Branch | `incident/018-breaker-alert-flapping` |
@@ -33,10 +33,30 @@ the `for` timer starts again from zero. With a probe every 10 s and a scrape eve
 for a full minute.
 
 ## Fix
-_(next commit)_
+Alert on how much of the time the breaker was open, not on one unbroken stretch:
+```yaml
+expr: avg_over_time(resilience4j_circuitbreaker_state{state="open"}[2m]) > 0.5
+for: 30s
+```
+`avg_over_time` of a 0/1 gauge is the share of samples in which the breaker was open. A HALF_OPEN sample lowers the
+average a little instead of resetting a timer.
+
+Why these numbers (worked out on drill 3, open ~84 % of the time): the 2-minute average passes 0.5 after about 71 s,
+`for: 30s` then fires at about **100 s**, inside the 125 s outage. With `for: 1m` it would have fired at about 131 s,
+after the drill had already ended. A single short open period (30 s = 2 samples of 8, average 0.25) does not fire;
+the test pins that too.
+
+**Alternative:** alert on the rate of calls the breaker refused (`resilience4j_circuitbreaker_not_permitted_calls`).
+It shows the user impact directly, but needs traffic: an open breaker on a quiet system would not alert. The share
+of time open works with or without traffic.
+
+**Trade-off:** the alert now fires about 100 s after the provider fails instead of the 1 minute the old rule
+promised (and never delivered). A shorter window (1 m) would be faster but, with only 4 samples, one or two
+half-open samples decide whether it is above 0.5.
 
 ## Before / after
-| | Before (rule `== 1`, `for: 1m`) | After |
+| | Before (rule `== 1`, `for: 1m`) | After (`avg_over_time[2m] > 0.5`, `for: 30s`) |
 |---|---|---|
-| promtool: breaker open 3 of 4 samples for 2 min | no alert | |
-| VM drill 3 (breaker open ~105 s of 125 s) | `pending` only, never `firing` | |
+| promtool: breaker open 3 of 4 samples for 2 min | no alert (test FAILED) | **firing** at minute 3 (test passes) |
+| promtool: one 30 s open period | no alert | no alert |
+| VM drill 3 (breaker open ~105 s of 125 s) | `pending` only, never `firing` | _to measure after the deploy_ |
