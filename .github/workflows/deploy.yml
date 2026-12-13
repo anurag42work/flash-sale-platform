@@ -30,6 +30,7 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+      actions: read # gh run download: the jars the ci test job uploaded in this run
       packages: write # push to ghcr.io with the built-in GITHUB_TOKEN; only this job has it
     strategy:
       matrix:
@@ -41,6 +42,13 @@ jobs:
           - { service: gateway-service, port: "8080" }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The jars the ci test job built and tested in this run (decision 011 section 10): no Maven in the image build,
+      # so nothing is downloaded from Maven Central (4 deploys failed on its 429, 2026-12-01/13). The GitHub CLI is
+      # preinstalled on the runner, so no extra action is needed. Keeps the paths: jars/<service>/target/<jar>.
+      - name: Download the tested jars
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name service-jars --dir jars
       # No QEMU: deploy/Dockerfile builds on the runner's CPU and the arm64 stage only copies files (decision 011).
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -57,6 +65,9 @@ jobs:
           build-args: |
             SERVICE=${{ matrix.service }}
             PORT=${{ matrix.port }}
+            JAR_FROM=jar-prebuilt
+          build-contexts: |
+            jars=./jars
           push: true
           # The VM deploys the sha tag only; latest is for people pulling by hand.
           tags: |

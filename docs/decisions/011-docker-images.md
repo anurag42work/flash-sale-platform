@@ -148,3 +148,38 @@ depends on that download, and if the runners' requests are refused the retries f
 **Trade-off:** the Maven version lives in two places: the image tag here and `.mvn/wrapper/maven-wrapper.properties`
 (laptop, CI's test job). Both files carry a "keep in step" comment. The image is pulled from Docker Hub instead,
 which every build already depends on (the `eclipse-temurin` images).
+
+## 10. Deploy images from the jars the CI test job built (chosen, 2026-12-13) vs Maven in every image build
+**Why it changed:** section 9 removed the Maven *download*, but each `publish` job still ran `mvn package` inside
+`docker build` with an empty `~/.m2` (the BuildKit cache mount is not kept between GitHub runners), so each one
+downloaded every dependency from Maven Central. Central then answered **429 Too Many Requests** on the very first
+file (`spring-boot-starter-parent` pom): Deploy 49085822960 (catalog, then order on the re-run) and 49094408780
+(catalog), merges of PRs #42 and #43; re-runs passed. "Maven's own dependency downloads never failed" (section 9)
+no longer held. Meanwhile the `ci / test` job of the same run had already built all 5 jars, with dependencies from
+`setup-java`'s cache, and never failed.
+
+**Now:**
+- `ci.yml` test job: after `mvn verify`, outside pull requests, uploads the 5 service jars as artifact
+  `service-jars` (1 day).
+- `deploy.yml` publish jobs: `gh run download` of that artifact (the GitHub CLI is on the runner: no extra action
+  to pin), then build with `JAR_FROM=jar-prebuilt` and the named build context `jars=./jars`.
+- `deploy/Dockerfile`: `ARG JAR_FROM=jar-maven` chooses where `/app.jar` comes from: `jar-maven` (default, as before:
+  laptop, CI stack job, VM `manual-deploy.sh`) or `jar-prebuilt` (`FROM scratch`, one `COPY --from=jars`). BuildKit
+  builds only the stages the final image needs, so the other source costs nothing. A named context is needed because
+  `.dockerignore` hides `**/target/` in the main context.
+- Bonus: **the deployed jar is the tested jar**. Before, each publish job compiled the source again.
+
+**Checked on the laptop (2026-12-13):** `actionlint` clean; order-service image built both ways. Prebuilt (context
+in CI's layout `order-service/target/`, with a `.jar.original` next to the jar): no `mvn` step in the log (the
+`jar-maven` stage never ran), the wildcard matched the jar only. Default: the `jar-maven` stage ran Maven as before,
+`jar-prebuilt` was skipped and no `jars` context was needed. Both images: same `/app` layout, 93 libraries; the 92
+third-party jars have identical checksums, only our `common-lib` jar differs (compiled separately in each build).
+Real proof: the next Deploy run (publish jobs without "Downloading from central").
+
+**Alternatives:** persist the cache mount between runners (a third-party "cache dance" action) → Dockerfile stays
+simple, but a new action and still 5 Maven builds per deploy. A Maven mirror → an outside service that can fail
+too. Maven's built-in retry on 429 already ran (the failures came ~31 s into the step) and wasn't enough.
+
+**Trade-off:** two ways to build an image from one Dockerfile (one more build argument to understand), and the
+publish jobs now depend on an artifact of the test job. Still open: the CI `stack` job builds with Maven inside
+Docker on every PR (it hasn't failed so far; moving it to prebuilt jars would make it wait for the test job).

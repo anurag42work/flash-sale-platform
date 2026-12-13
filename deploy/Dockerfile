@@ -9,20 +9,41 @@
 # same bytecode on every CPU. The runtime stage (one per target platform) has no RUN step, only COPY, so building
 # linux/arm64 on an amd64 machine (laptop, GitHub runner) needs no QEMU and costs seconds, not a slow emulated Maven.
 
-# ---- build: compile one module (and the modules it needs, e.g. common-lib), then split the jar into layers ----
+# Where the service jar comes from (decision 011 section 10):
+#   jar-maven    (default) compile it here with Maven: laptop, CI stack job, VM manual-deploy.sh.
+#   jar-prebuilt copy the jar the CI test job built and tested (Deploy workflow): no Maven, so no download from
+#                Maven Central in the image build (4 deploys failed on its "429 Too Many Requests", 2026-12-01/13).
+#                Needs a build context named "jars" holding <service>/target/<service>-*.jar.
+# BuildKit only builds the stages the final image needs, so the unused one costs nothing.
+ARG JAR_FROM=jar-maven
+
+# ---- jar-maven: compile one module (and the modules it needs, e.g. common-lib) ----
 # Maven comes with the image (step 4.4, build/maven-image). Before, ./mvnw downloaded Maven from Maven Central in
 # every build, and that wget failed on GitHub runners 3 times on 2026-12-01 (decision 011 section 9).
 # Keep the version in step with .mvn/wrapper/maven-wrapper.properties (laptop + CI tests use the wrapper).
-FROM --platform=$BUILDPLATFORM maven:3.9.16-eclipse-temurin-21 AS build
+FROM --platform=$BUILDPLATFORM maven:3.9.16-eclipse-temurin-21 AS jar-maven
 ARG SERVICE
 WORKDIR /src
 COPY . .
-# The cache mount keeps ~/.m2 (the dependencies) between builds, so the 2nd..5th service build doesn't download
-# everything again. It is not part of the image.
+# The cache mount keeps ~/.m2 (the dependencies) between builds on the same machine, so the 2nd..5th service build
+# doesn't download everything again. It is not part of the image (and empty on a fresh GitHub runner).
 RUN --mount=type=cache,target=/root/.m2 \
     test -n "$SERVICE" || { echo "build arg SERVICE is required" >&2; exit 1; }; \
     mvn -q -B -pl "$SERVICE" -am -DskipTests package \
  && cp "$(ls "$SERVICE"/target/"$SERVICE"-*.jar | grep -v '\.original$' | head -n 1)" /app.jar
+
+# ---- jar-prebuilt: the jar from the "jars" build context (.dockerignore hides target/ in the main context) ----
+# The wildcard must match exactly one file: Spring Boot's leftover is named *.jar.original, so it doesn't match.
+FROM scratch AS jar-prebuilt
+ARG SERVICE
+COPY --from=jars ${SERVICE}/target/${SERVICE}-*.jar /app.jar
+
+# ---- the chosen jar ----
+FROM ${JAR_FROM} AS jar
+
+# ---- layers: split the jar (same for both sources) ----
+FROM --platform=$BUILDPLATFORM maven:3.9.16-eclipse-temurin-21 AS build
+COPY --from=jar /app.jar /app.jar
 # Spring Boot layered jar -> 4 folders, from "changes almost never" to "changes every commit":
 #   dependencies (third-party jars), spring-boot-loader, snapshot-dependencies (our common-lib), application (our code)
 # --launcher keeps the loader, so the app starts with JarLauncher from the unpacked folders.
