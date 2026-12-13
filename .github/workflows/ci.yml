@@ -26,6 +26,17 @@ jobs:
       - name: Build and test
         # -fae (fail at end): a failing module doesn't skip the others, so one run shows every failure.
         run: ./mvnw -B -ntp -fae verify
+      # Deploy only (called from deploy.yml: a push to main or a manual run): the 5 jars this job just built and
+      # tested go to the publish jobs, which put them in the images without running Maven again (decision 011
+      # section 10). Not for pull requests: nothing publishes there. *.jar does not match *.jar.original.
+      - name: Keep the tested service jars for the image builds
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: service-jars
+          path: "*-service/target/*-service-*.jar"
+          if-no-files-found: error
+          retention-days: 1
       - name: Keep the test reports when something failed
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
