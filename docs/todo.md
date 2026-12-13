@@ -31,10 +31,11 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
   `complete()` finds no connection (2 s), the key stays `IN_PROGRESS` until the 24 h cleanup; a retry with the same key
   gets 409. No duplicate order, but the client never gets the stored 202 when the order did commit. Fix: claim-row
   lease (`updated_at` older than N minutes = reclaimable) and store the response in the order transaction. → Continuation plan.
-- [ ] **Gateway returns 500 when a downstream service is down** (connection refused) and has no circuit breaker.
-  Timeouts are done (2.9: connect 2 s, response 15 s → 504). Still: map refused connections to a 503 ProblemDetail and add
-  Spring Cloud CircuitBreaker per route. → Day 3. **Reproduced in failure drill 4 (443 × 500, 2026-12-13), together
-  with services answering 500 for a lost DB connection (drill 5): [incident 017](incidents/017-unavailable-dependency-500.md).**
+- [ ] **Gateway has no circuit breaker per route** (Day 1 review). The 500 part is fixed
+  ([incident 017](incidents/017-unavailable-dependency-500.md): 503 + Retry-After when a service can't be reached,
+  services 503 on a lost DB connection). Still: while a service is down every request waits the 2 s connect timeout
+  (drill 4: orders p95 2040 ms). Spring Cloud CircuitBreaker per route would fail fast (new library: ask first).
+  → Continuation plan.
 - [ ] **Drill "RECOVERED" ignores user errors** (source: failure drill 1, 2026-12-13). The drill printed RECOVERED 7 s
   after Redis came back while users got 504s for another ~70 s (incident 016). Add a user-facing check (e.g. gateway
   5xx rate from Prometheus) to `wait_recovered`. → with the incident 016 fix.
@@ -43,13 +44,13 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
   hanging requests after a Redis restart: [incident 016](incidents/016-gateway-redis-reconnect-hang.md).
 - [ ] **No alert when messages land on a DLT** (source: step 2.4). Add a metric (DLT end offsets or a counter in
   the recoverer) and a Grafana alert. → Day 4 (step 4.1).
-- [ ] **Image builds still download every dependency from Maven Central** (source: Deploy run 49085822960,
-  2026-12-13, merge of PR #42). The `publish` jobs run `mvn package` inside `docker build` with an empty `~/.m2`, so
-  each build downloads all dependencies. Attempt 1: catalog failed with **429 Too Many Requests** on the very first
-  file (`spring-boot-starter-parent:pom:3.5.16`), the other 4 cancelled; attempt 2: gateway passed, order failed the
-  same way; attempt 3 passed. Central limits the runner's (shared) IP, not our volume. Fix candidate: build the jars
-  once in the workflow with `setup-java`'s Maven cache (as CI does) and only COPY the jar in the Dockerfile (branch
-  build/jars-outside-docker). Alternative: a Maven mirror (an outside service). → to plan with the user.
+- [x] **Image builds still download every dependency from Maven Central** → **Done** (branch
+  build/jars-outside-docker, 2026-12-13): the publish jobs build the images from the jars the CI test job built and
+  tested (decision 011 section 10). (source: Deploy runs 49085822960 and 49094408780, merges of PRs #42/#43: **429
+  Too Many Requests** on the first file, `spring-boot-starter-parent:pom:3.5.16`; re-runs passed.)
+- [ ] **CI `stack` job still builds its images with Maven inside Docker** (source: decision 011 section 10). Same
+  429 risk on every PR, not seen so far. Fix if it happens: build the stack images from the test job's jars too
+  (the stack job then waits for the test job, ~7 min). → when it happens.
 - [x] **Every image build downloads Maven from Maven Central** → **Done** (branch build/maven-image, 2026-12-02):
   build stage `FROM maven:3.9.16-eclipse-temurin-21`, decision 011 section 9. (source: Deploy run 46474498562, 2026-11-30: all 5
   `publish` jobs failed on `wget: Failed to fetch .../apache-maven-3.9.16-bin.zip`; a re-run passed). The wrapper's
