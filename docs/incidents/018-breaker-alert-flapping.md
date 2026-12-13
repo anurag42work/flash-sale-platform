@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Fixed** (promtool test green). VM proof (drill 3 rerun after the deploy): to do |
+| Status | **Fixed and proven on the VM** (drill 3 rerun 2026-12-13, `60edf59`: alert **firing** 102 s into the slow window) |
 | Service | Prometheus alert rule `CircuitBreakerOpen` (`deploy/prometheus/rules/alerts.yml`), payment-service breaker `paymentProvider` |
 | Found by | Failure drill 3 (step 5.2), [docs/failure-drills.md](../failure-drills.md) |
 | Branch | `incident/018-breaker-alert-flapping` |
@@ -59,4 +59,15 @@ half-open samples decide whether it is above 0.5.
 |---|---|---|
 | promtool: breaker open 3 of 4 samples for 2 min | no alert (test FAILED) | **firing** at minute 3 (test passes) |
 | promtool: one 30 s open period | no alert | no alert |
-| VM drill 3 (breaker open ~105 s of 125 s) | `pending` only, never `firing` | _to measure after the deploy_ |
+| VM drill 3 (provider 5 s for ~125 s, 100 RPS) | `pending` only, never `firing` (breaker open ~105 s of 125 s) | **`firing`**, first at **15:01:36Z = 102 s** after the slow window started (14:59:54Z; predicted ~100 s), 22 s before it ended; breaker open ~90 s of ~124 s (15 s samples, ±15 s) |
+
+**VM proof (2026-12-13, `60edf59`, drill product 430015):**
+`max_over_time(ALERTS{alertname="CircuitBreakerOpen"}[30m])` returned `alertstate="firing"`; the first firing time
+from `min_over_time(timestamp(ALERTS{...,alertstate="firing"})[2h:15s])`, the open time from
+`sum_over_time(resilience4j_circuitbreaker_state{state="open"}[2h:15s]) * 15`. Users saw nothing (k6 0.00 % errors,
+p95 181 ms); 1497 orders failed fast with `PAYMENT_PROVIDER_UNAVAILABLE`; stock conserved, DLT 0.
+
+**Found on the way: a deploy doesn't load new alert rules.** Prometheus reads `deploy/prometheus/` from the
+checkout on the VM but only at start; `deploy.sh` recreates the app containers, not Prometheus (it had been up
+13 days). Before the rerun the rule was loaded by hand with `dc kill -s HUP prometheus` and checked in
+`/api/v1/rules`. Without that the drill would have tested the old rule. → todo.

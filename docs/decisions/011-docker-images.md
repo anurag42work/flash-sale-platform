@@ -174,7 +174,10 @@ in CI's layout `order-service/target/`, with a `.jar.original` next to the jar):
 `jar-maven` stage never ran), the wildcard matched the jar only. Default: the `jar-maven` stage ran Maven as before,
 `jar-prebuilt` was skipped and no `jars` context was needed. Both images: same `/app` layout, 93 libraries; the 92
 third-party jars have identical checksums, only our `common-lib` jar differs (compiled separately in each build).
-Real proof: the next Deploy run (publish jobs without "Downloading from central").
+**Proven on GitHub (2026-12-13):** Deploy 49101534396 (merge of PR #45) and 49102860673 (PR #44): every publish job
+ran "Download the tested jars", built with `JAR_FROM=jar-prebuilt` (`[jar-prebuilt] COPY --from=jars
+<service>/target/<service>-*.jar` in all 10 logs), and **0 lines** with `mvn`, `Downloading from` or
+`repo.maven.apache.org`; publish jobs 62-96 s; both deploys and the HTTPS smoke test green.
 
 **Alternatives:** persist the cache mount between runners (a third-party "cache dance" action) → Dockerfile stays
 simple, but a new action and still 5 Maven builds per deploy. A Maven mirror → an outside service that can fail

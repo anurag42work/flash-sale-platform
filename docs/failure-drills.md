@@ -129,7 +129,7 @@ UTC): **as expected for users and data; the alert did not fire.**
 
 **Fix:** [incident 018](incidents/018-breaker-alert-flapping.md): the rule now fires when the breaker was open in
 more than half of the last 2 minutes (`avg_over_time`, `for: 30s`) instead of "open continuously for 1 minute";
-proven with a promtool test that flips open/half-open. VM rerun of this drill after the deploy: to do.
+proven with a promtool test that flips open/half-open. **VM rerun: fired** (see "Reruns after the fixes" below).
 
 ---
 
@@ -166,7 +166,7 @@ proven with a promtool test that flips open/half-open. VM rerun of this drill af
 
 **Fix:** [incident 017](incidents/017-unavailable-dependency-500.md): the gateway answers 503 + `Retry-After: 5`
 when it can't reach a service (refused, connect timeout, unknown host); proven in `GatewayDownstreamUnavailableTest`.
-VM rerun of this drill after the deploy: to do.
+**VM rerun: 419 × 503 instead of 500**; it also showed the crash form of incident 015 (see "Reruns after the fixes").
 
 ---
 
@@ -204,7 +204,7 @@ To split 503 from 500 afterwards: `dc logs --since 15m <service> | grep -c 'No d
 **Fix:** [incident 017](incidents/017-unavailable-dependency-500.md): order and catalog answer 503
 `SERVICE_UNAVAILABLE` + `Retry-After: 1` when the database connection is lost under a request (SQLState class 08,
 57P01-03, or Hikari's "Connection is closed"); the real exception chains were measured in `DatabaseConnectionLostIT`.
-VM rerun of this drill after the deploy: to do.
+**VM rerun: 21 × 503, 0 × 500** (see "Reruns after the fixes").
 
 ---
 
@@ -228,6 +228,42 @@ k6 results (`baseline.js`, 100 RPS): warm-up runs after a deploy, not compared:
 [12-13 0633Z](../loadtest/results/2026-12-13-0633Z-baseline-100rps.json), 5
 [12-13 0650Z](../loadtest/results/2026-12-13-0650Z-baseline-100rps.json).
 
-**Overall:** in all five drills no data was lost or duplicated, and nothing went to a dead-letter topic. Users saw
-problems in three: a hang after a Redis restart (016), and the wrong status for an unavailable dependency (017).
-One monitoring gap: the circuit-breaker alert never fired.
+**Overall (first round):** in all five drills no data was lost or duplicated, and nothing went to a dead-letter
+topic. Users saw problems in three: a hang after a Redis restart (016), and the wrong status for an unavailable
+dependency (017). One monitoring gap: the circuit-breaker alert never fired.
+
+---
+
+## Reruns after the fixes (2026-12-13, `60edf59`)
+Drills 3, 4 and 5 again, same setup (runbook 17, 100 RPS, one drill product each), after incidents 018 and 017 were
+deployed. Before drill 3 the new alert rule had to be loaded by hand (`dc kill -s HUP prometheus`, checked in
+`/api/v1/rules`): a deploy doesn't reload Prometheus (todo).
+
+| Drill | Users saw | Data after | Recovery | vs. first round |
+|---|---|---|---|---|
+| 3 Payment 5 s (14:59:54-15:01:58Z), product 430015 | nothing: **0.00 % errors**, p95 181 ms; 1497 orders FAILED fast `PAYMENT_PROVIDER_UNAVAILABLE` | correct: 96 746 + 3 254 = 100 000, DLT 0 | 187 s from the drill start | **Alert `firing`** at 15:01:36Z, **102 s** into the slow window (predicted ~100 s); breaker open ~90 s. **018 proven** |
+| 4 order-service killed (15:14:58-15:15:47Z), product 430016 | orders 10.82 % errors, p95 2039 ms; reads 0 errors. Nginx: **419 × 503**, 0 × 500 in the down minute; **3 × 500** at the kill second | **1 unit lost** (99 999 of 100 000), **2 idempotency keys stuck IN_PROGRESS**; DLT 0, lag 0 | 50 s | **017 proven** (503, gateway log 419 × "Service unreachable"). New: the crash form of 015, see below |
+| 5 Postgres restart (15:28:20Z), product 430018 | 0.05 % errors, thresholds passed. Nginx: **21 × 503, 0 × 500** | correct: 96 595 + 3 405 = 100 000, no new stuck keys, DLT 0 | 38 s | **017 proven** (5 × "Database connection lost" + 16 × "No database connection available" = 21; 0 HTTP 500) |
+
+**Drill 4: the crash form of incident 015, seen for the first time.** The two stuck keys were created at
+**15:14:58.006Z and 15:14:58.011Z**, the second of the SIGKILL (15:14:58Z); Nginx logged **3 × 500**, all
+`POST /api/orders` at the same second, with the gateway's reasons `Connection prematurely closed BEFORE response` (2)
+and `Connection reset` (1). So: three order requests were inside order-service when it died. Two had claimed their
+Idempotency-Key; at least one had reserved its unit at catalog, and its order transaction died with the process →
+1 unit reserved without an order. This is exactly the risk the drill listed ("Expected") and the first round didn't
+hit (the window is ~50 ms per order). Both are open items planned for **C2** (reservation with id + TTL, incident
+015's fix; an `IN_PROGRESS` key older than a few minutes treated as abandoned). The 3 × 500 are not the 017 case
+(the service was reachable, the connection broke mid-request): their outcome is unknown, so 503 would be wrong;
+**502** is the fitting answer (todo).
+
+k6 results: runs without a drill product (warm-ups, not compared):
+[12-13 1147Z](../loadtest/results/2026-12-13-1147Z-baseline-100rps.json) (finished 11:47Z, ~20 min after the 017
+deploy; hold 5 m, p95 123 ms, 0 % errors),
+[12-13 1444Z](../loadtest/results/2026-12-13-1444Z-baseline-100rps.json) (finished 14:44Z, before drill 3; hold 5 m,
+p95 78 ms, 0 % errors). Drills: 3 [12-13 1507Z](../loadtest/results/2026-12-13-1507Z-baseline-100rps.json) (hold 8 m),
+4 [12-13 1520Z](../loadtest/results/2026-12-13-1520Z-baseline-100rps.json),
+5 [12-13 1534Z](../loadtest/results/2026-12-13-1534Z-baseline-100rps.json).
+
+**Overall (after the fixes):** the alert now fires during a provider outage, and an unreachable service or a lost
+database connection answers 503 instead of 500. Still open from the drills: incident 016 (gateway hang after a
+Redis restart), the crash form of 015 (C2), and 502 for a connection broken mid-request.

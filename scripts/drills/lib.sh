@@ -120,5 +120,5 @@ drill_end() {
   orders_since_start
   log "Drill finished after $(( $(date +%s) - DRILL_T0 )) s"
   echo "  next: let k6 finish, wait 1 minute, then:"
-  echo "    STOCK=100000 bash /opt/flashsale/src/scripts/vm/verify-invariants.sh"
+  echo "    STOCK=100000 ONE_ORDER_PER_USER=0 bash /opt/flashsale/src/scripts/vm/verify-invariants.sh"
 }
