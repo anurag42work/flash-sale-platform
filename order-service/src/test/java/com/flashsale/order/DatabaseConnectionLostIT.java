@@ -71,10 +71,12 @@ class DatabaseConnectionLostIT {
         }
         print("session terminated by the server", e);
 
-        // Measured: the session was idle when it was killed, so the driver only notices on the next send: an I/O
-        // error, SQLState 08006 (class 08 = connection exception). Drill 5 also saw 57P01 (admin_shutdown): the
-        // FATAL message arrives as the answer when the session is killed DURING a query.
-        assertThat(e.getSQLState()).isEqualTo("08006");
+        // Measured, and it depends on timing: Postgres sends "FATAL: terminating connection due to administrator
+        // command" and closes the socket. If the driver reads that message first, it reports 57P01 (admin_shutdown;
+        // GitHub runner, and drill 5 on the VM). If its next send hits the closed socket first, it reports an I/O
+        // error, 08006 (class 08 = connection exception; the laptop, Docker Desktop on Windows). Both are real and
+        // both mean "connection lost"; the fix handles both.
+        assertThat(e.getSQLState()).isIn("57P01", "08006");
     }
 
     /**

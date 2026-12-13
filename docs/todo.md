@@ -44,14 +44,13 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
   hanging requests after a Redis restart: [incident 016](incidents/016-gateway-redis-reconnect-hang.md).
 - [ ] **No alert when messages land on a DLT** (source: step 2.4). Add a metric (DLT end offsets or a counter in
   the recoverer) and a Grafana alert. → Day 4 (step 4.1).
-- [ ] **Image builds still download every dependency from Maven Central** (source: Deploy run 49085822960,
-  2026-12-13, merge of PR #42). The `publish` jobs run `mvn package` inside `docker build` with an empty `~/.m2`, so
-  each build downloads all dependencies. Attempt 1: catalog failed with **429 Too Many Requests** on the very first
-  file (`spring-boot-starter-parent:pom:3.5.16`), the other 4 cancelled; attempt 2: gateway passed, order failed the
-  same way; attempt 3 passed. Central limits the runner's (shared) IP, not our volume. Fix candidate: build the jars
-  once in the workflow with `setup-java`'s Maven cache (as CI does) and only COPY the jar in the Dockerfile (branch
-  build/jars-outside-docker). Alternative: a Maven mirror (an outside service). **Happened again:** Deploy run
-  49094408780 (merge of PR #43, same 429 on the parent pom). → next step after incident 017 (user's choice).
+- [x] **Image builds still download every dependency from Maven Central** → **Done** (branch
+  build/jars-outside-docker, 2026-12-13): the publish jobs build the images from the jars the CI test job built and
+  tested (decision 011 section 10). (source: Deploy runs 49085822960 and 49094408780, merges of PRs #42/#43: **429
+  Too Many Requests** on the first file, `spring-boot-starter-parent:pom:3.5.16`; re-runs passed.)
+- [ ] **CI `stack` job still builds its images with Maven inside Docker** (source: decision 011 section 10). Same
+  429 risk on every PR, not seen so far. Fix if it happens: build the stack images from the test job's jars too
+  (the stack job then waits for the test job, ~7 min). → when it happens.
 - [x] **Every image build downloads Maven from Maven Central** → **Done** (branch build/maven-image, 2026-12-02):
   build stage `FROM maven:3.9.16-eclipse-temurin-21`, decision 011 section 9. (source: Deploy run 46474498562, 2026-11-30: all 5
   `publish` jobs failed on `wget: Failed to fetch .../apache-maven-3.9.16-bin.zip`; a re-run passed). The wrapper's

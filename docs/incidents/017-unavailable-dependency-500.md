@@ -56,7 +56,7 @@ codes per 10 s for the drill window; `dc logs ... | grep -c 'No database connect
   | Case | Measured exception | SQLState |
   |---|---|---|
   | pooled connection used after it was closed | `java.sql.SQLException: Connection is closed` | **none (null)** |
-  | session killed (`pg_terminate_backend`) while idle, then used | `PSQLException: An I/O error occurred while sending to the backend.` | `08006` |
+  | session killed (`pg_terminate_backend`) while idle, then used | laptop: `PSQLException: An I/O error occurred while sending to the backend.`; GitHub runner: `PSQLException: FATAL: terminating connection due to administrator command` | `08006` / `57P01` (timing: whether the driver reads the FATAL message before its send fails; the first CI run failed on a test that pinned 08006) |
   | session killed inside a transaction (the drill's case) | `JpaSystemException: Unable to rollback against JDBC Connection` → `TransactionException` → `SQLException: Connection is closed` | **none (null)** |
 
   The last row is drill 5's chain exactly: the query fails (08006), Hikari marks the connection broken, the rollback
