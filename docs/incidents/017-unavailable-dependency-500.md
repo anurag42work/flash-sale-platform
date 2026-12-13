@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Reproduced** on the VM (2026-12-13) and in tests (branch `incident/017-unavailable-503`). Fix: next commit |
+| Status | **Fixed** (tests green, 2026-12-13). VM proof (drills 4 and 5 rerun after the deploy): to do |
 | Services | gateway-service (downstream service unreachable), order / catalog / payment `ApiExceptionHandler` (database connection lost) |
 | Found by | Failure drills 4 and 5 (step 5.2), [docs/failure-drills.md](../failure-drills.md) |
 | Branch | found on `test/drill-results`; tests + fix on `incident/017-unavailable-503` |
@@ -70,20 +70,30 @@ codes per 10 s for the drill window; `dc logs ... | grep -c 'No database connect
 timeout, connection closed, server shutting down). Only one of them (Hikari's pool timeout) was mapped to 503; the
 gateway mapped none.
 
-## Fix (planned before the tests; the next commit adjusts it to what the tests measured)
-- **Gateway**: a handler for connection failures to a route's service (connect refused / connect timeout) → 503
-  ProblemDetail + `Retry-After`. Failing test first: a route to a closed port → today 500, then 503.
-- **Services**: extend incident 008's cause-chain check: besides Hikari's timeout, treat a lost connection as 503,
-  recognised by the JDBC SQLState of the root cause (class `08` = connection exception; `57P01` = admin shutdown)
-  rather than by message text. The exact SQLState of `Connection is closed` is to be read in the test, not assumed.
-  Failing test first: close the pooled connections under a request (or terminate the backend) → today 500, then 503.
-- Also worth a look (not part of this fix): the gateway waited 2 s per request on a stopped container; a shorter
-  connect timeout fails faster but risks false failures on a slow VM.
+## Fix
+Choices and alternatives: [decision 023](../decisions/023-unavailable-is-503.md).
+- **Gateway** (`routing/DownstreamUnavailableHandler`): a `WebExceptionHandler` that runs before Spring Boot's default
+  one. `ConnectException` (refused, and Netty's connect timeout, a subclass) or `UnknownHostException` in the cause
+  chain → **503** ProblemDetail + `Retry-After: 5`, one warn log line with the route id. Everything else goes on to
+  the default handler (504 on a response timeout, 500 otherwise).
+- **Services** (`common-lib/.../db/DatabaseErrors`, used by the order and catalog `ApiExceptionHandler`): the
+  catch-all checks the cause chain before deciding "bug → 500":
+  - Hikari pool timeout → 503 `SERVICE_BUSY` (incident 008, unchanged behaviour; the two copies of that check are
+    now one);
+  - **connection lost** → 503 `SERVICE_UNAVAILABLE`, `Retry-After: 1`: an `SQLException` with SQLState class `08` or
+    `57P01`-`57P03`, or Hikari's exact "Connection is closed" with no SQLState (what the drill's chain ends in, as
+    measured). The text match is the only one without an SQLState; `DatabaseConnectionLostIT` pins the text.
+- The plan said "by SQLState, not by message text"; the measurement showed the most common case has no SQLState,
+  so the text rule was added for exactly that case.
+- payment-service unchanged (decision 023: no user-facing HTTP; its drill-5 line was the scheduled relay).
+- Not part of this fix: the gateway still waits up to the 2 s connect timeout per request on a stopped container;
+  a shorter connect timeout or a circuit breaker per route would fail faster.
 
 ## Before / after
 | | Before (2026-12-13, `cb2a57b`) | After |
 |---|---|---|
-| Drill 4: status of orders while order-service is down | 443 × **500** | |
-| Drill 5: "Unexpected error" lines / 503 | **4** (most likely 2 of them HTTP 500, see correction) / 7 | |
-| Tests: gateway, refused / unknown host | 500 / 500 | |
-| Tests: order + catalog handler, connection lost (2 chains each) | 500 | |
+| Tests: gateway, refused / unknown host | 500 / 500 | **503 / 503**, `Retry-After: 5`, ProblemDetail without internal addresses |
+| Tests: order + catalog handler, connection lost (2 chains each) | 500 | **503** `SERVICE_UNAVAILABLE`, `Retry-After: 1` |
+| Tests: unique violation (23505) | 500 | 500 (guard) |
+| Drill 4: status of orders while order-service is down | 443 × **500** | _to measure after the deploy_ |
+| Drill 5: "Unexpected error" lines / 503 | **4** (most likely 2 of them HTTP 500, see correction) / 7 | _to measure after the deploy_ |

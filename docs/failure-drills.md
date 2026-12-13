@@ -164,7 +164,9 @@ proven with a promtool test that flips open/half-open. VM rerun of this drill af
   IN_PROGRESS. Both need the kill to land inside one order's ~50 ms between reserve and save, or between claim and
   complete; at ~10 orders/s that window holds about 0-1 orders at any moment.
 
-**Fix:** incident 017 (planned).
+**Fix:** [incident 017](incidents/017-unavailable-dependency-500.md): the gateway answers 503 + `Retry-After: 5`
+when it can't reach a service (refused, connect timeout, unknown host); proven in `GatewayDownstreamUnavailableTest`.
+VM rerun of this drill after the deploy: to do.
 
 ---
 
@@ -199,7 +201,10 @@ To split 503 from 500 afterwards: `dc logs --since 15m <service> | grep -c 'No d
 - Kafka listeners retried instead of dead-lettering: **DLT 0**. Data after: stock conserved (96 597 + 3403 =
   100 000), no stuck keys, lag 0. RECOVERED 38 s after the restart command.
 
-**Fix:** incident 017 (planned).
+**Fix:** [incident 017](incidents/017-unavailable-dependency-500.md): order and catalog answer 503
+`SERVICE_UNAVAILABLE` + `Retry-After: 1` when the database connection is lost under a request (SQLState class 08,
+57P01-03, or Hikari's "Connection is closed"); the real exception chains were measured in `DatabaseConnectionLostIT`.
+VM rerun of this drill after the deploy: to do.
 
 ---
 
