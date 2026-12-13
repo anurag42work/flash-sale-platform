@@ -40,11 +40,10 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
   `Connection reset` (1) → 500. Not incident 017's case (the service was reachable) and not 503 (the outcome is
   unknown: one unit was already reserved). Fix: map these in the gateway to **502 Bad Gateway** (client checks its
   order with the same Idempotency-Key). → after step 5.2, plan with the user.
-- [ ] **A deploy doesn't load changed alert rules** (source: incident 018 VM proof, 2026-12-13). Prometheus reads
-  `deploy/prometheus/` only at start; `deploy.sh` doesn't restart or reload it (it had been up 13 days), so the
-  new `CircuitBreakerOpen` rule was loaded by hand (`dc kill -s HUP prometheus`). Fix: in `deploy.sh`, send SIGHUP
-  to Prometheus after the checkout (or restart it when `deploy/prometheus/` changed) and check `/api/v1/rules`.
-  → next small step, plan with the user.
+- [x] **A deploy doesn't load changed alert rules** → **Done** (branch chore/deploy-reload-prometheus, 2026-12-13):
+  `deploy.sh` / `manual-deploy.sh` send SIGHUP to Prometheus after "all healthy" and wait for a successful reload
+  newer than the signal (decision 014). (source: incident 018 VM proof: Prometheus had run 13 days with the old
+  `CircuitBreakerOpen` rule; loaded by hand with `dc kill -s HUP prometheus`.)
 - [ ] **Gateway has no circuit breaker per route** (Day 1 review). The 500 part is fixed
   ([incident 017](incidents/017-unavailable-dependency-500.md): 503 + Retry-After when a service can't be reached,
   services 503 on a lost DB connection). Still: while a service is down every request waits the 2 s connect timeout

@@ -9,7 +9,8 @@
 # It must be exactly one sha: nothing else is ever executed (decision 012, section 6).
 #
 # Steps: check the sha -> check out that commit (compose file + configs match the images) -> IMAGE_TAG=<sha> in .env
-# (the old one is kept as PREVIOUS_IMAGE_TAG for rollback.sh) -> pull -> up -> wait healthy -> remove older images.
+# (the old one is kept as PREVIOUS_IMAGE_TAG for rollback.sh) -> pull -> up -> wait healthy -> reload Prometheus
+# (config + alert rules of this commit) -> remove older images.
 # Secrets are NOT created here: run manual-deploy.sh once on a new VM.
 set -euo pipefail
 
@@ -69,6 +70,9 @@ main() {
     fi
     exit 1
   fi
+
+  # The app is up; now make Prometheus read this commit's config and alert rules (it doesn't on its own).
+  reload_prometheus
 
   log "Removing older images (keeping $sha and the previous deploy for a fast rollback)"
   docker image ls --filter "reference=$prefix/*" --format '{{.Repository}}:{{.Tag}}' \
