@@ -49,3 +49,43 @@ wait_healthy() { # [timeout seconds, default 300]
   done
   echo "  all healthy"
 }
+
+# Prometheus reads deploy/prometheus/ (prometheus.yml + alert rules, bind-mounted from the checkout) only when it
+# starts, and `compose up -d` recreates it only when its image or compose settings change, so a deploy that changes
+# only rules left the old ones running (incident 018's rule was loaded by hand). SIGHUP = re-read both without a
+# restart (no gap in the data). Decision 014 ("Reload Prometheus on every deploy").
+# Checked on Prometheus's own /metrics (wget is in the image, no scrape needed): the reload counts only if it
+# succeeded AND happened after our signal. A failed reload keeps the previous rules running, so it fails the deploy
+# loudly instead of leaving us believing the new alerts are live.
+reload_prometheus() {
+  if [ -z "$(compose ps -q prometheus 2>/dev/null)" ]; then
+    echo "  no Prometheus in this commit's compose files: nothing to reload"
+    return 0
+  fi
+  log "Reloading Prometheus config and alert rules (SIGHUP, no restart)"
+  local sent metrics state i
+  sent=$(date +%s)
+  # Quiet: compose prints "Killing / Killed" for any signal, which reads like a restart. If the signal didn't
+  # arrive, the check below fails anyway.
+  compose kill -s HUP prometheus >/dev/null 2>&1
+  for i in $(seq 1 15); do
+    sleep 2
+    metrics=$(compose exec -T prometheus wget -qO- http://localhost:9090/metrics 2>/dev/null || true)
+    # ok = the last reload succeeded and is not older than our signal; failed = the last reload failed.
+    state=$(printf '%s\n' "$metrics" | awk -v sent="$sent" '
+      $1 == "prometheus_config_last_reload_successful" { ok = $2 }
+      $1 == "prometheus_config_last_reload_success_timestamp_seconds" { ts = $2 }
+      $1 ~ /^prometheus_rule_group_rules[{]/ { rules += $2 }
+      END { if (ok == "0") print "failed"; else if (ok == "1" && ts + 0 >= sent) print "ok " rules + 0; else print "waiting" }')
+    case $state in
+      ok*)
+        echo "  reloaded after $(( i * 2 )) s: ${state#ok } rules loaded"
+        return 0
+        ;;
+      # A reload takes well under a second; the first few seconds may still show an EARLIER failed reload.
+      failed) if [ "$i" -ge 3 ]; then break; fi ;;
+    esac
+  done
+  compose logs --no-log-prefix --tail=5 prometheus | cut -c1-400 | sed 's/^/    /'
+  die "Prometheus did not load the new config (state: $state). The app is deployed; Prometheus keeps running with the PREVIOUS rules. Check: promtool check rules, compose logs prometheus"
+}

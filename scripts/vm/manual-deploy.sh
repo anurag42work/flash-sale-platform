@@ -91,6 +91,7 @@ log "Starting (containers whose image or config changed are recreated, the other
 compose up -d --remove-orphans
 
 wait_healthy 600
+reload_prometheus
 
 log "Removing dangling images from earlier builds (keeps the disk from filling up)"
 docker image prune -f >/dev/null

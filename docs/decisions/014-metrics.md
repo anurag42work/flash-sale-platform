@@ -57,6 +57,7 @@ bottleneck fixes (incidents 006-009) can be measured instead of guessed. All of 
 | Separate `compose.obs.yml`, chosen per commit | The app runs without observability; rollback to a pre-4.1 commit still works | Everything in `compose.yml` → one file, but rollbacks and CI can't leave it out |
 | Prometheus via SSH tunnel only | No new public surface | Behind Nginx too → convenient, one more thing to protect |
 | CI `obs-check` | Only the real services show the real metric names; a renamed label fails the PR | Trust the defaults → a broken panel or alert goes unnoticed until needed |
+| **Reload Prometheus on every deploy** (added 2026-12-13): `deploy.sh` / `manual-deploy.sh` send SIGHUP after "all healthy", then wait (≤ 30 s) on Prometheus's own `/metrics` for a successful reload newer than the signal, and print the rule count; a failed reload fails the deploy | Prometheus reads the bind-mounted `deploy/prometheus/` only at start and compose doesn't recreate it for file changes: incident 018's rule wasn't live until a manual SIGHUP (it had run 13 days). SIGHUP = no restart, no gap in the data; Prometheus keeps the old rules if the new ones don't load, so the deploy must say so | `--web.enable-lifecycle` + `POST /-/reload` → same reload, but one more admin endpoint and changed start flags. Recreate Prometheus each deploy → simplest, but a gap in the data and a WAL replay every time. Recreate only when the folder's hash changed → precise, more moving parts |
 
 ## Measured
 Laptop: Windows 11, Docker Desktop/WSL2 capped at 3 GB, 2026-11-30.
@@ -85,3 +86,12 @@ Laptop: Windows 11, Docker Desktop/WSL2 capped at 3 GB, 2026-11-30.
   - **Alternative:** let `deploy.sh` re-run itself (`exec`) after the checkout when it changed. Every deploy would
     then use its own commit's script, but it adds a re-entry path to a script that runs as a forced SSH command.
     Changes to these two files are rare, so a runbook note is enough.
+- **Same for the Prometheus reload (2026-12-13):** it lives in `lib.sh`, so the deploy of the merge commit that
+  added it still ran without it; it works from the next deploy (or one manual `deploy.sh <sha>`).
+- Laptop check of the reload (2026-12-13, throwaway `prom/prometheus:v3.16.0` with a test rule folder): SIGHUP after
+  adding a rule → `prometheus_config_last_reload_successful 1`, newer timestamp, rules 1 → 2, no restart; SIGHUP
+  after breaking the rule file → `successful 0`, timestamp unchanged, the previous 2 rules kept (log: "previous rule
+  set restored"). `awk` compares the timestamp (`1.797…e+09`) with a Unix second correctly. Then the real
+  `reload_prometheus` from `lib.sh` against a one-service compose project: rule added → "reloaded after 2 s: 2 rules
+  loaded", exit 0; rule broken → Prometheus's parse error + "did not load the new config", exit 1; fixed again right
+  after that failure → "3 rules loaded" (an earlier failure isn't mistaken for this one); no Prometheus → skipped.

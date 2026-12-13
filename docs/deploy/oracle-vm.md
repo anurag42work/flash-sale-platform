@@ -446,7 +446,8 @@ free -h
 | Is everything scraped? | Prometheus → Status → Targets: 5 services + prometheus, all UP. Or the "Services up" panel on dashboard 1 |
 | Firing alerts | Dashboard 1 "Firing alerts", or Prometheus → Alerts. Nothing is sent anywhere (no Alertmanager) |
 | Change a dashboard | Edit in Grafana → Export → Save to file → replace `deploy/grafana/dashboards/<n>.json` → PR. Grafana can't save over provisioned dashboards |
-| Change an alert rule | Edit `deploy/prometheus/rules/alerts.yml` + its test in `tests/alerts-test.yml` → PR (CI runs `promtool test rules`) |
+| Change an alert rule | Edit `deploy/prometheus/rules/alerts.yml` + its test in `tests/alerts-test.yml` → PR (CI runs `promtool test rules`). After the merge, the deploy reloads Prometheus (SIGHUP, no restart) and prints `reloaded after N s: <rules> rules loaded` |
+| Which rules are live? | `curl -s localhost:9090/api/v1/rules \| grep -o '"name":"[A-Za-z]*"' \| sort -u` (on the VM). Reload by hand: `dc kill -s HUP prometheus` |
 
 ### Troubleshooting
 | Symptom | Likely cause → fix |
@@ -458,6 +459,8 @@ free -h
 | `/grafana/` → 404 (placeholder page) | The new Nginx site isn't installed yet: run the `proxy` part |
 | Target DOWN in Prometheus | That service is down or slow (> 5 s scrape timeout); alert ServiceDown fires after 1 min |
 | Only 8 containers, no `prometheus`/`grafana` in `dc ps` | The deploy ran the previous `deploy.sh` (step 2b): run `deploy.sh <sha>` once by hand |
+| deploy: `Prometheus did not load the new config` | The app IS deployed; Prometheus kept the previous config/rules. The lines above the error are Prometheus's reason (usually a rule that doesn't parse). Fix it in a PR; check locally with `promtool check rules` (the `docker run ... promtool` line in `alerts.yml`) |
+| A changed alert rule isn't live (deploys before 2026-12-13, or right after the merge that added the reload) | Prometheus reads its files only at start: `dc kill -s HUP prometheus`, then "Which rules are live?" above |
 | A panel says "No data" | Nothing happened yet (e.g. no failed orders; Kafka producer metrics appear only after the first order since a restart), or the metric name changed: the CI `obs-check` lists panels without data |
 
 (`dc` = `docker compose -f /opt/flashsale/src/deploy/compose.yml -f /opt/flashsale/src/deploy/compose.obs.yml --env-file /opt/flashsale/.env`)
