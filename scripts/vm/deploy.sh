@@ -10,7 +10,7 @@
 #
 # Steps: check the sha -> check out that commit (compose file + configs match the images) -> IMAGE_TAG=<sha> in .env
 # (the old one is kept as PREVIOUS_IMAGE_TAG for rollback.sh) -> pull -> up -> wait healthy -> reload Prometheus
-# (config + alert rules of this commit) -> remove older images.
+# (config + alert rules of this commit) and Grafana's datasources -> remove older images.
 # Secrets are NOT created here: run manual-deploy.sh once on a new VM.
 set -euo pipefail
 
@@ -73,6 +73,7 @@ main() {
 
   # The app is up; now make Prometheus read this commit's config and alert rules (it doesn't on its own).
   reload_prometheus
+  reload_grafana_datasources "$ENV_FILE"
 
   log "Removing older images (keeping $sha and the previous deploy for a fast rollback)"
   docker image ls --filter "reference=$prefix/*" --format '{{.Repository}}:{{.Tag}}' \

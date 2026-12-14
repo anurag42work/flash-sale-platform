@@ -92,3 +92,26 @@ reload_prometheus() {
   compose logs --no-log-prefix --tail=5 prometheus | cut -c1-400 | sed 's/^/    /'
   die "Prometheus did not load the new config (state: $state). The app is deployed; Prometheus keeps running with the PREVIOUS rules. Check: promtool check rules, compose logs prometheus"
 }
+
+# Same gap in Grafana: it reads its datasource files (deploy/grafana/provisioning/datasources) only at start, and
+# `compose up -d` doesn't recreate it for file changes, so after the C1 deploy the new Loki datasource stayed missing
+# until it was reloaded by hand. Grafana's admin API re-reads them without a restart (dashboards don't need this:
+# Grafana re-reads their folder by itself). Called on the VM, where port 3000 is published on the loopback.
+# Prints the datasource uids; a failed reload fails the deploy like reload_prometheus. Decision 024.
+reload_grafana_datasources() { # <env file with GRAFANA_ADMIN_PASSWORD>
+  if [ -z "$(compose ps -q grafana 2>/dev/null)" ]; then
+    echo "  no Grafana in this commit's compose files: nothing to reload"
+    return 0
+  fi
+  log "Reloading Grafana datasources (admin API, no restart)"
+  local password answer uids api=http://127.0.0.1:3000/grafana/api
+  password=$(grep -E '^GRAFANA_ADMIN_PASSWORD=' "$1" | tail -n 1 | cut -d= -f2-)
+  [ -n "$password" ] || die "GRAFANA_ADMIN_PASSWORD is missing in $1"
+  answer=$(curl -sS -m 20 -X POST -u "admin:$password" "$api/admin/provisioning/datasources/reload" 2>&1 || true)
+  if [[ "$answer" != *"Datasources config reloaded"* ]]; then
+    die "Grafana did not reload its datasources (answer: ${answer:0:300}). The app is deployed; Grafana keeps the PREVIOUS datasources. Check: compose logs grafana"
+  fi
+  # Top-level "uid" only ("datasourceUid" inside a derived field doesn't match).
+  uids=$(curl -sS -m 10 -u "admin:$password" "$api/datasources" | grep -o '"uid":"[^"]*"' | cut -d'"' -f4 | sort | paste -sd, -)
+  echo "  reloaded: ${uids//,/, }"
+}

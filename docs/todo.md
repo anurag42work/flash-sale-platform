@@ -44,6 +44,10 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
   `deploy.sh` / `manual-deploy.sh` send SIGHUP to Prometheus after "all healthy" and wait for a successful reload
   newer than the signal (decision 014). (source: incident 018 VM proof: Prometheus had run 13 days with the old
   `CircuitBreakerOpen` rule; loaded by hand with `dc kill -s HUP prometheus`.)
+- [x] **A deploy doesn't load changed Grafana datasources** → **Done** (branch chore/c1-wrap-up, 2026-12-14):
+  `deploy.sh` / `manual-deploy.sh` call Grafana's provisioning reload API after "all healthy" and fail if it doesn't
+  answer "Datasources config reloaded" (decision 024). (source: C1 deploy: the new Loki datasource was missing
+  because Grafana, up 13 days, reads datasource files only at start; loaded by hand with the same API.)
 - [ ] **Gateway has no circuit breaker per route** (Day 1 review). The 500 part is fixed
   ([incident 017](incidents/017-unavailable-dependency-500.md): 503 + Retry-After when a service can't be reached,
   services 503 on a lost DB connection). Still: while a service is down every request waits the 2 s connect timeout
