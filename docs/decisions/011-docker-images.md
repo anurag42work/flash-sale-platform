@@ -190,5 +190,14 @@ simple, but a new action and still 5 Maven builds per deploy. A Maven mirror →
 too. Maven's built-in retry on 429 already ran (the failures came ~31 s into the step) and wasn't enough.
 
 **Trade-off:** two ways to build an image from one Dockerfile (one more build argument to understand), and the
-publish jobs now depend on an artifact of the test job. Still open: the CI `stack` job builds with Maven inside
-Docker on every PR (it hasn't failed so far; moving it to prebuilt jars would make it wait for the test job).
+publish jobs now depend on an artifact of the test job.
+
+**The CI `stack` job too (2026-12-14, branch `ci/stack-prebuilt-jars`).** It still ran `mvn package` inside
+`docker build` (`compose build --quiet`) and failed 3 times ~40 s into that step on auth-service (PRs #45, #50, #51;
+re-runs passed; the cause stayed hidden behind `--quiet` + `mvn -q`). Now the job builds the 5 jars on the runner
+(`setup-java` Maven cache, `./mvnw -DskipTests package`, like the test job and in parallel with it), and
+`stack.sh build_images` builds each image from its jar with `JAR_FROM=jar-prebuilt` (image name and `PORT` read from
+`compose config`); compose then finds the images and doesn't build. A failed build prints its full output.
+Alternative: wait for the test job's artifact (`needs: test`) → no second Maven build, but the stack job would start
+~7 min later on every PR. Laptop check: the `jq` lookups return the 5 image names and ports from `compose config`;
+the gateway image built through `[jar-prebuilt]`; `compose --dry-run up` then starts it without a build step.

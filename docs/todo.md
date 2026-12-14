@@ -61,12 +61,16 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
   build/jars-outside-docker, 2026-12-13): the publish jobs build the images from the jars the CI test job built and
   tested (decision 011 section 10). (source: Deploy runs 49085822960 and 49094408780, merges of PRs #42/#43: **429
   Too Many Requests** on the first file, `spring-boot-starter-parent:pom:3.5.16`; re-runs passed.)
-- [ ] **CI `stack` job still builds its images with Maven inside Docker** (source: decision 011 section 10). Same
-  429 risk on every PR. **Seen once:** CI 49100231389 (PR #45, 2026-12-13), auth-service image build failed in the
-  `mvn package` step ~40 s in; Maven's error isn't in the log (`compose build --quiet` + `mvn -q`), so 429 is likely
-  but not proven; the re-run passed. Fix if it happens again: build the stack images from the test job's jars too
-  (the stack job then waits for the test job, ~7 min), and drop `--quiet` so the cause is visible. → when it
-  happens again.
+- [x] **CI `stack` job still builds its images with Maven inside Docker** → **Done** (branch ci/stack-prebuilt-jars,
+  2026-12-14): the job builds the jars on the runner from the Maven cache and the images from them
+  (`JAR_FROM=jar-prebuilt`, decision 011 section 10); a failed build prints its output. (source: auth-service image
+  build failed ~40 s into the `mvn package` step 3 times: CI 49100231389 (PR #45), 49252891454 (PR #50),
+  49257922047 (PR #51); re-runs passed; the cause was hidden by `--quiet` + `mvn -q`.)
+- [ ] **`ProductCacheIT.manyRequestsOnAColdKeyLoadFromTheDatabaseOnce` failed once in CI** (source: CI 49257922047,
+  PR #51, 2026-12-14): "50 requests at once on a cold page -> 3 SQL statements (single-flight: <= 2)"; the re-run and
+  every earlier run passed (laptop full run the same morning: green). Not proven whether it's test timing on a busy
+  runner or a gap in the single-flight (a request that misses Redis just after the loader finished and left the
+  in-flight map). Next time: log which requests ran the extra statement. → next touch of the product cache.
 - [x] **Every image build downloads Maven from Maven Central** → **Done** (branch build/maven-image, 2026-12-02):
   build stage `FROM maven:3.9.16-eclipse-temurin-21`, decision 011 section 9. (source: Deploy run 46474498562, 2026-11-30: all 5
   `publish` jobs failed on `wget: Failed to fetch .../apache-maven-3.9.16-bin.zip`; a re-run passed). The wrapper's
