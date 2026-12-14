@@ -21,13 +21,16 @@ die() { printf '\nERROR: %s\n' "$*" >&2; exit 1; }
 
 # Wait until every container of the project is healthy. On timeout, print why for each unhealthy one
 # (restart loop, OOM kill, last log lines) and fail.
+# A container WITHOUT a health check (Loki: distroless image, nothing to probe with, step C1) counts as ready when
+# it is running; restarting or exited still fails.
 wait_healthy() { # [timeout seconds, default 300]
   local timeout=${1:-300} deadline unhealthy entry service container
   log "Waiting until every container is healthy (up to $timeout s)"
   deadline=$(( $(date +%s) + timeout ))
   while :; do
-    unhealthy=$(compose ps --all --format '{{.Service}} {{.Health}}' \
-      | awk '$2 != "healthy" { printf "%s%s(%s)", sep, $1, ($2 == "" ? "no health" : $2); sep = " " }')
+    unhealthy=$(compose ps --all --format '{{.Service}} {{.State}} {{.Health}}' \
+      | awk '!($3 == "healthy" || ($3 == "" && $2 == "running")) {
+          printf "%s%s(%s)", sep, $1, ($3 == "" ? $2 "/no-healthcheck" : $3); sep = " " }')
     [ -z "$unhealthy" ] && break
     if [ "$(date +%s)" -ge "$deadline" ]; then
       compose ps --all
