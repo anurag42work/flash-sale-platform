@@ -91,14 +91,18 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
 - [ ] **Single load-test runs at saturation are too noisy to compare** (source: incident 008 A/B, 2026-12-03). The same
   code at 300 RPS gave p95 2437-2514 ms on 12-02 and 1582 ms on 12-03; the two 12-02 baseline runs differed 6.71 % vs
   0.46 % errors. Repeat each run near the limit 3× (same day, alternating versions) and report the spread. → Day 5,
-  before the final numbers.
+  before the final numbers. **Final review (2026-12-14):** where the resume compares versions it uses same-day runs
+  (incident 009: 2 runs before, 2 after + a warm-up not compared; incident 008 A/B). A 3× repeat of the 300 RPS step
+  was not done. → Continuation plan (load tests).
 - [ ] **Sent outbox rows and `processed_events` are never deleted** (source: steps 2.2, 2.3, Day 2 review). One daily cleanup per
   service: `DELETE FROM outbox WHERE sent_at < now() - 7 days` and `DELETE FROM processed_events WHERE processed_at < now() - 7 days`.
   7 days must stay longer than any redelivery (DLT replays included), or a late duplicate is processed again. → Day 4 tuning.
 - [ ] **Order creation reserves stock one item at a time over HTTP** (source: Day 2 review). Latency grows with the number of
   lines (each up to the 2 s read timeout). Options: one batch reserve endpoint, or parallel calls. → Day 4 (measure first).
-- [ ] **The correlation id stops at Kafka** (source: Day 2 review). Logs can't follow one order from the gateway through payment
-  and catalog. Put it (or a trace id) in a Kafka header and the MDC of each listener. → Day 4 (step 4.2, tracing).
+- [x] **The correlation id stops at Kafka** → **Done in step 4.2** (found still open in the final review, 2026-12-14):
+  the gateway sets `correlationId` + `userId` as trace baggage; it crosses HTTP, the outbox (`trace_headers`) and
+  Kafka headers, and every service's JSON log line carries `traceId`, `correlationId`, `userId`
+  ([decision 015](decisions/015-tracing-logs.md); CI checks one trace per order across 4 services).
 - [ ] **Order total can overflow `numeric(12,2)`**: price allows 10 integer digits, × quantity 100 × 50 lines.
   The save fails with a 500 *after* stock was reserved (since 2.2 the reservations are released, but the user gets a 500).
   Fix: cap the order total (or the price) and reject with 422 before reserving.

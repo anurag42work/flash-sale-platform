@@ -87,7 +87,10 @@ Laptop: Windows 11, Docker Desktop/WSL2 capped at 3 GB, 2026-11-30.
     then use its own commit's script, but it adds a re-entry path to a script that runs as a forced SSH command.
     Changes to these two files are rare, so a runbook note is enough.
 - **Same for the Prometheus reload (2026-12-13):** it lives in `lib.sh`, so the deploy of the merge commit that
-  added it still ran without it; it works from the next deploy (or one manual `deploy.sh <sha>`).
+  added it still ran without it; it works from the next deploy (or one manual `deploy.sh <sha>`). **Proven on the
+  VM (2026-12-14, manual `deploy.sh 447dbb6...`):** `reloaded after 2 s: 5 rules loaded` (= the 5 rules in
+  `alerts.yml`); Prometheus still "Up 2 weeks" afterwards, so reloaded, not restarted. The automatic deploy of the
+  merge (Deploy 49135922188) had no reload step, as expected.
 - Laptop check of the reload (2026-12-13, throwaway `prom/prometheus:v3.16.0` with a test rule folder): SIGHUP after
   adding a rule → `prometheus_config_last_reload_successful 1`, newer timestamp, rules 1 → 2, no restart; SIGHUP
   after breaking the rule file → `successful 0`, timestamp unchanged, the previous 2 rules kept (log: "previous rule
