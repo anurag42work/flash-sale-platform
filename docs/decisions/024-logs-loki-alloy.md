@@ -30,10 +30,31 @@ were in Grafana; logs were not.
   plain lines): JSON lines get `level`, plain lines pass without it; 3 containers → 5 streams; lookups by
   `correlationId` (JSON filter) and by `traceId` (line filter) return the lines; Loki 33 MiB, Alloy 75 MiB.
 - Both image tags exist for linux/arm64 (the VM), checked by running them as arm64.
-- VM: _to measure after the deploy_ (memory, the 500 → log line → trace walkthrough).
+- CI (PR #50, fresh runner, 13 containers): all healthy 76 s after `up`; the e2e order's trace id found in Loki
+  (order-service 8 lines, payment-service 7); labels only service/container/level. Loki 43 MiB, Alloy 47 MiB.
+- VM (2026-12-14, `a2f45b9`, ~40 min after the deploy, quiet): all 13 containers up, Alloy healthy, Loki running;
+  **Loki 56.7 MiB of 384, Alloy 70.0 MiB of 192**; host `used` 3.8 → **4.0 GiB**, `available` 7.8 → **7.7 GiB**,
+  swap 812 KiB. So C1 costs ~127 MiB at rest.
+- **Walkthrough on the VM (the step's "done when")**: an e2e order declined by the mock provider (order
+  `e69a5781-…`). Explore → Loki `{service=~".+-service"} | json | correlationId="a9f56de5-…"` → **3 lines**, among them
+  "Order e69a5781-… FAILED: PAYMENT_DECLINED"; its `traceId` link "Open trace in Zipkin" → the trace: **19 spans,
+  4 services, 1.26 s** (gateway → order → catalog reserve → outbox → Kafka → payment, provider charge →
+  payment.failed → order → order.failed → catalog release); the trace view's "Related logs" leads back to Loki.
+  Screenshots: [log line with the trace link](../img/c1-log-line-trace-link.png),
+  [logs and trace side by side](../img/c1-log-to-trace.png).
+- Not every service writes a line with the trace id: the gateway and catalog logged none for the e2e order (the
+  gateway's reactive threads have no MDC with `traceId`, decision 015; catalog logs nothing at INFO for a reserve).
+  Their part is in the trace, not in the logs.
+- **Found on the way:** after the deploy, Grafana didn't show the Loki datasource. Grafana reads its datasource
+  files only at start, and the deploy doesn't recreate it. Loaded by hand (`POST
+  /api/admin/provisioning/datasources/reload`), then fixed: `deploy.sh` reloads Grafana's datasources after every
+  deploy (`reload_grafana_datasources` in `lib.sh`), like the Prometheus reload (decision 014).
 
 ## Consequences
 - Two more containers: limits +576 MiB (Loki 384, Alloy 192) → ~6.8 GiB of limits on the 12 GiB VM (decision 011
   section 6).
 - Logs older than 3 days are gone from Loki (compactor retention); `docker logs` still has what Docker keeps.
-- `wait_healthy` now treats "running, no health check" as ready (only Loki today).
+- `wait_healthy` now treats "running, no health check" as ready (only Loki today). It had to be merged and deployed
+  before the Loki PR (separate PR #51): `deploy.sh` reads `lib.sh` before the checkout, so the deploy of the Loki
+  merge would have run the old check and waited 600 s for a health status Loki never reports.
+- A datasource change needs a reload of Grafana (done by `deploy.sh` since step C1's wrap-up); dashboards don't.

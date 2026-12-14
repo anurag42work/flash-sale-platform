@@ -153,6 +153,8 @@ Design: [decision 014](docs/decisions/014-metrics.md), [decision 015](docs/decis
 ![The 5 provisioned dashboards in the folder "Flash sale"](docs/img/grafana-dashboards.png)
 ![Dashboard 2 on the VM: heap, GC, CPU, threads and the Hikari pool per service](docs/img/grafana-jvm-hikari.png)
 ![One order as one trace: gateway, order, catalog, outbox, Kafka, payment, back to order (16 spans)](docs/img/trace-waterfall.png)
+![A declined order's log lines in Loki, found by its correlationId; the traceId field links to the trace](docs/img/c1-log-line-trace-link.png)
+![From the log line to the trace: logs on the left, the same order's trace (19 spans, 4 services) on the right](docs/img/c1-log-to-trace.png)
 
 ## Order flow (async saga over Kafka)
 

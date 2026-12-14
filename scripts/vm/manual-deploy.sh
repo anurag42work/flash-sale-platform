@@ -92,6 +92,7 @@ compose up -d --remove-orphans
 
 wait_healthy 600
 reload_prometheus
+reload_grafana_datasources "$ENV_FILE"
 
 log "Removing dangling images from earlier builds (keeps the disk from filling up)"
 docker image prune -f >/dev/null
