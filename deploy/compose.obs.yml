@@ -98,6 +98,56 @@ services:
       - "127.0.0.1:9411:9411"
     # The image has its own HEALTHCHECK (docker-healthcheck: GET /health every 5 s).
 
+  # Logs (continuation step C1, decision 024). Alloy reads every container's stdout and pushes it to Loki; Grafana
+  # queries Loki (datasource "Loki", Explore, dashboard 1). Config: deploy/loki/loki.yml, deploy/alloy/config.alloy.
+  loki:
+    image: grafana/loki:3.7.11
+    restart: unless-stopped
+    # Start value; set from measurements on the VM (decision 011 section 6).
+    mem_limit: 384m
+    cpus: 0.5
+    command: ["-config.file=/etc/loki/loki.yml"]
+    volumes:
+      - ./loki:/etc/loki:ro
+      - lokidata:/loki
+    # Loopback only, like Prometheus: CI's obs-check and an SSH tunnel query it; Grafana uses the compose network.
+    ports:
+      - "127.0.0.1:3100:3100"
+    # No HEALTHCHECK: the image is distroless (no shell, no wget), so Docker can't probe it. wait_healthy (lib.sh)
+    # accepts a running container without a health check; CI's obs-check proves Loki works (it finds the e2e
+    # order's log lines by traceId).
+
+  alloy:
+    image: grafana/alloy:v1.22.1
+    restart: unless-stopped
+    # Start value; set from measurements on the VM (decision 011 section 6).
+    mem_limit: 192m
+    cpus: 0.25
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - --disable-reporting
+      - /etc/alloy/config.alloy
+    volumes:
+      - ./alloy:/etc/alloy:ro
+      # Read the containers and their logs. NOTE: ":ro" only protects the socket FILE; whoever can talk to the Docker
+      # API can still start containers, so this is root-equivalent on the host (accepted risk, decision 024).
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # Remembers how far each container's log was read, so a restart doesn't send old lines again.
+      - alloydata:/var/lib/alloy/data
+    healthcheck:
+      # The image (Ubuntu) has bash but no wget/curl: a plain HTTP request over bash's /dev/tcp to Alloy's /-/ready.
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/12345 && printf 'GET /-/ready HTTP/1.0\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    depends_on:
+      loki: { condition: service_started }
+
 volumes:
   promdata:
   grafanadata:
+  lokidata:
+  alloydata:

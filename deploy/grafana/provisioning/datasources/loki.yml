@@ -1,0 +1,19 @@
+# Logs (continuation step C1): Grafana -> Explore -> Loki, and the logs panels of dashboard 1.
+# Derived field: a "traceId" in a log line becomes a link that opens that trace in the Zipkin datasource, so one
+# failed request goes log line -> full trace in one click. ($$ = a literal $: provisioning expands ${...} itself.)
+apiVersion: 1
+datasources:
+  - name: Loki
+    type: loki
+    uid: loki
+    access: proxy
+    url: http://loki:3100
+    editable: false
+    jsonData:
+      maxLines: 1000
+      derivedFields:
+        - name: traceId
+          matcherRegex: '"traceId":"([0-9a-f]+)"'
+          datasourceUid: zipkin
+          url: '$${__value.raw}'
+          urlDisplayLabel: Open trace in Zipkin

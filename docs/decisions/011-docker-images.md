@@ -80,6 +80,9 @@ be above the 2 cores.
 | | grafana | 384 MiB | 225 MiB (VM, 2026-11-30, just after first start) |
 | | zipkin (step 4.2) | 448 MiB | 204 MiB (VM, 2026-11-30, few traces yet; laptop: ~320 MiB at the 50 000-span cap) |
 | Day 4 tools total | prometheus + grafana + zipkin | 1344 MiB of the ~2 GiB reserved (~0.7 GiB left) | |
+| Logs (step C1, decision 024) | loki | 384 MiB | _VM: to measure_ (laptop: 33 MiB idle) |
+| | alloy | 192 MiB | _VM: to measure_ (laptop: 75 MiB, 3 containers) |
+| **All limits after C1** | 13 containers | **6912 MiB (~6.75 GiB)** of 12 GiB | |
 | Host | OS, dockerd, containerd, Nginx, sshd, fail2ban | ~1 GiB reserved | – |
 | **Headroom** | page cache, bursts, a Day 4/5 container | **~4 GiB** | |
 
@@ -94,6 +97,9 @@ be above the 2 cores.
 - Step 4.2 VM run (2026-11-30, shortly after the deploy + one e2e order, 11 containers): host `used` 3.4 GiB,
   `available` 8.2 GiB, swap 8 KiB. zipkin 204 MiB, grafana 230 MiB (with the Zipkin datasource), prometheus 55 MiB, kafka
   628 MiB, services 226-274 MiB, postgres 101 MiB, redis 5 MiB.
+- Before step C1 (VM, 2026-12-14, `docker stats` + `free -h`, 11 containers, quiet): kafka 698 MiB, zipkin 331 of 448
+  MiB, catalog 320, order 302, payment 291, auth 275, grafana 251 of 384, gateway 242, postgres 222, prometheus 79,
+  redis 5: **~3.3 GiB in containers**; host `used` 3.8 GiB, `available` 7.8 GiB, swap 16 KiB.
 - From step 3.2 the VM no longer compiles: CI builds the images. The Maven builds were the VM's biggest
   short-lived memory user, and that is part of the headroom.
 - **Alternative:** limits equal to the measured idle use plus a margin (~2.5 GB in total). That would fit even more

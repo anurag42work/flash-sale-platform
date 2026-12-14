@@ -1,4 +1,7 @@
 # Traces (step 4.2): Grafana -> Explore -> Zipkin, or the trace link of a panel. Reaches Zipkin over the Docker network.
+# Traces to logs (step C1): each span gets a "Logs for this span" link that opens Loki with every log line carrying
+# this trace id, in all 5 services, from 5 minutes before to 5 minutes after the span (the outbox relay and Kafka
+# consumers log after the HTTP request finished). ($$ = a literal $: provisioning expands ${...} itself.)
 apiVersion: 1
 datasources:
   - name: Zipkin
@@ -7,3 +10,10 @@ datasources:
     access: proxy
     url: http://zipkin:9411
     editable: false
+    jsonData:
+      tracesToLogsV2:
+        datasourceUid: loki
+        spanStartTimeShift: -5m
+        spanEndTimeShift: 5m
+        customQuery: true
+        query: '{service=~".+-service"} |= "$${__trace.traceId}"'

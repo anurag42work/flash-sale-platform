@@ -35,6 +35,7 @@ flowchart LR
         prom[Prometheus<br/>5 alert rules]
         graf[Grafana<br/>5 dashboards]
         zip[Zipkin<br/>traces]
+        loki[Loki<br/>logs, via Alloy]
     end
 ```
 
@@ -52,11 +53,11 @@ every state change. Each service owns its database: no cross-service joins.
 
 **Stack:** Java 21, Spring Boot 3.5, Spring Cloud 2025.0 (Gateway), Spring Security (resource server), Spring Data
 JPA, PostgreSQL 16 + Flyway, Redis 7, Apache Kafka 3.9 (KRaft), Resilience4j, Micrometer, Prometheus, Grafana,
-Zipkin, Testcontainers, k6, Docker Compose, GitHub Actions, Oracle Cloud (ARM).
+Zipkin, Loki + Grafana Alloy, Testcontainers, k6, Docker Compose, GitHub Actions, Oracle Cloud (ARM).
 
 ## Live system
 
-The full stack (11 containers) runs on an **Oracle Cloud Always Free VM: Ampere A1 (arm64), 2 OCPU / 12 GB RAM**,
+The full stack (13 containers) runs on an **Oracle Cloud Always Free VM: Ampere A1 (arm64), 2 OCPU / 12 GB RAM**,
 behind Nginx with Let's Encrypt (`https://<domain>/api/...`; Grafana at `/grafana/` behind basic auth). Every merge to
 `main` is tested and deployed automatically ([CI/CD](#cicd-and-deploy)). How the VM was set up, step by step:
 [docs/deploy/oracle-vm.md](docs/deploy/oracle-vm.md).
@@ -142,8 +143,12 @@ Nothing was ever duplicated and nothing went to a dead-letter topic.
   business metrics).
 - **Tracing**: one order is one trace from the gateway through Kafka and the outbox to payment and back (Zipkin),
   and every JSON log line carries `traceId`, `correlationId` and `userId`.
+- **Logs**: Grafana Alloy ships every container's lines to **Loki** (3 days), labelled only by service, container
+  and level, so one order's lines are found by `correlationId` or `traceId` at query time. An error line links to
+  its trace in Zipkin, and a span links back to all log lines of its trace.
 
-Design: [decision 014](docs/decisions/014-metrics.md), [decision 015](docs/decisions/015-tracing-logs.md).
+Design: [decision 014](docs/decisions/014-metrics.md), [decision 015](docs/decisions/015-tracing-logs.md),
+[decision 024](docs/decisions/024-logs-loki-alloy.md).
 
 ![The 5 provisioned dashboards in the folder "Flash sale"](docs/img/grafana-dashboards.png)
 ![Dashboard 2 on the VM: heap, GC, CPU, threads and the Hikari pool per service](docs/img/grafana-jvm-hikari.png)
@@ -255,7 +260,7 @@ curl http://localhost:8082/actuator/health            # {"status":"UP",...}
 ```
 
 Each JVM uses ~200-250 MB; on an 8 GB laptop run 1-2 services for everyday work, or auth + catalog + order + gateway
-for the full flow through `localhost:8080`. The whole stack with observability (11 containers) is
+for the full flow through `localhost:8080`. The whole stack with observability (13 containers) is
 `docker compose -f deploy/compose.yml -f deploy/compose.obs.yml up -d` on a machine with enough memory (the VM).
 `run-local.sh` listens on 127.0.0.1 only: catalog and order trust the gateway's identity headers.
 
@@ -292,12 +297,11 @@ Open, in the order I'd do them:
    "reserve" and "order saved" can't lose stock; and a reservation path for one hot product that doesn't queue on a
    single database row (Redis Lua). Also clears the stuck idempotency keys seen in drill 4.
 2. **Fix incident 016** (gateway hang after a Redis restart): first a gateway test that restarts Redis under load.
-3. **Logs in Grafana (Loki)**, linked to the traces.
-4. **502 instead of 500** when a service dies in the middle of a request (outcome unknown), and a circuit breaker
+3. **502 instead of 500** when a service dies in the middle of a request (outcome unknown), and a circuit breaker
    per gateway route so requests don't wait 2 s each on a stopped service.
-5. More failure modes on purpose: a container killed for memory, thread starvation (and virtual threads), consumer
+4. More failure modes on purpose: a container killed for memory, thread starvation (and virtual threads), consumer
    lag, a full disk; then 2 replicas of order + catalog, spike and 30-minute soak tests.
-6. A security pass (per-account login limit against credential stuffing, dependency and image scans) and OpenAPI
+5. A security pass (per-account login limit against credential stuffing, dependency and image scans) and OpenAPI
    docs (springdoc).
 
 Everything known to be open, with severity: [docs/todo.md](docs/todo.md).
