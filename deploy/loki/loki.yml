@@ -1,0 +1,62 @@
+# Loki (continuation step C1): stores the containers' log lines, sent by Alloy (deploy/alloy/config.alloy).
+# One process ("single binary"), files on the lokidata volume, no auth (only reachable inside the compose network
+# and on the VM's loopback). Design: docs/decisions/024-logs-loki-alloy.md.
+#
+# Labels are few on purpose: service, container, level (set by Alloy). Every distinct label combination is a stream
+# with its own index entry and chunks; traceId / correlationId / userId would create one stream per request. They
+# stay inside the JSON line and are filtered at query time: {service="order-service"} | json | correlationId="..."
+
+auth_enabled: false
+
+server:
+  http_listen_port: 3100
+  grpc_listen_port: 9096
+  log_level: warn
+
+common:
+  instance_addr: 127.0.0.1
+  path_prefix: /loki
+  replication_factor: 1
+  storage:
+    filesystem:
+      chunks_directory: /loki/chunks
+      rules_directory: /loki/rules
+  ring:
+    kvstore:
+      store: inmemory
+
+schema_config:
+  configs:
+    - from: 2026-12-01
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+
+limits_config:
+  # Keep 3 days (the compactor below deletes older chunks). Prometheus keeps 7 days of metrics; logs are bigger.
+  retention_period: 72h
+  reject_old_samples: true
+  reject_old_samples_max_age: 72h
+  # Loki 3 adds a "service_name" label copied from "service" by default: a duplicate of ours (measured on the
+  # laptop). Off, so the labels are exactly service, container, level.
+  discover_service_name: []
+
+compactor:
+  working_directory: /loki/compactor
+  compaction_interval: 10m
+  retention_enabled: true
+  retention_delete_delay: 1h
+  delete_request_store: filesystem
+
+# Not needed for one small instance; each costs memory.
+pattern_ingester:
+  enabled: false
+ruler:
+  enable_api: false
+
+# No usage reporting to grafana.com (same as Grafana's settings).
+analytics:
+  reporting_enabled: false

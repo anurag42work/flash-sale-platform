@@ -1,0 +1,62 @@
+// Grafana Alloy (continuation step C1): reads the stdout of every container of the compose project "flashsale"
+// through the Docker socket and sends each line to Loki. Design: docs/decisions/024-logs-loki-alloy.md.
+//
+// Labels (few on purpose, see deploy/loki/loki.yml): service (compose service name), container, and level for our
+// 5 services. traceId, correlationId and userId stay in the JSON line.
+
+// 1. Find the containers: only this compose project, not anything else running on the host.
+discovery.docker "flashsale" {
+  host             = "unix:///var/run/docker.sock"
+  refresh_interval = "10s"
+
+  filter {
+    name   = "label"
+    values = ["com.docker.compose.project=flashsale"]
+  }
+}
+
+// 2. Turn Docker's metadata into our two labels. Everything starting with __ is dropped afterwards.
+discovery.relabel "flashsale" {
+  targets = []
+
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/(.*)"
+    target_label  = "container"
+  }
+}
+
+// 3. Tail each container's log stream (the json-file logs Docker keeps), with the labels above.
+loki.source.docker "flashsale" {
+  host          = "unix:///var/run/docker.sock"
+  targets       = discovery.docker.flashsale.targets
+  relabel_rules = discovery.relabel.flashsale.rules
+  forward_to    = [loki.process.levels.receiver]
+}
+
+// 4. Our services log ECS JSON: {"log":{"level":"INFO",...},"service":{...},"message":...,"traceId":...}.
+//    The level becomes a label (4 values), so "errors per service" is a cheap label query. Lines that are not
+//    JSON (Postgres, Kafka, Redis, ...) pass through unchanged, without a level label.
+loki.process "levels" {
+  forward_to = [loki.write.loki.receiver]
+
+  stage.json {
+    expressions = { level = "log.level" }
+  }
+
+  stage.labels {
+    values = { level = "" }
+  }
+}
+
+// 5. Send to Loki over the compose network.
+loki.write "loki" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

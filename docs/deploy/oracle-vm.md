@@ -447,6 +447,11 @@ free -h
 | Firing alerts | Dashboard 1 "Firing alerts", or Prometheus → Alerts. Nothing is sent anywhere (no Alertmanager) |
 | Change a dashboard | Edit in Grafana → Export → Save to file → replace `deploy/grafana/dashboards/<n>.json` → PR. Grafana can't save over provisioned dashboards |
 | Change an alert rule | Edit `deploy/prometheus/rules/alerts.yml` + its test in `tests/alerts-test.yml` → PR (CI runs `promtool test rules`). After the merge, the deploy reloads Prometheus (SIGHUP, no restart) and prints `reloaded after N s: <rules> rules loaded` |
+| Logs of all containers (step C1) | Grafana → Explore → **Loki**. Labels: `service` (compose name), `container`, `level` (our 5 services). Errors: `{level="ERROR"}`; one service: `{service="order-service"}` |
+| One order's logs by correlation id | `{service=~".+-service"} \| json \| correlationId="<id>"` (the id is in the `X-Correlation-Id` response header and every log line) |
+| From an error line to its trace | Dashboard 1 → "Error log lines" (or Explore) → open the line → **traceId: Open trace in Zipkin** |
+| From a trace to its logs | Explore → Zipkin → a trace → a span → **Logs for this span** (all services, ± 5 min) |
+| Loki directly (scripts, CI) | Laptop: `ssh -L 3100:127.0.0.1:3100 ubuntu@<VM_IP>`, then `curl -G localhost:3100/loki/api/v1/query_range --data-urlencode 'query={level="ERROR"}'` |
 | Which rules are live? | `curl -s localhost:9090/api/v1/rules \| grep -o '"name":"[A-Za-z]*"' \| sort -u` (on the VM). Reload by hand: `dc kill -s HUP prometheus` |
 
 ### Troubleshooting
@@ -460,6 +465,8 @@ free -h
 | Target DOWN in Prometheus | That service is down or slow (> 5 s scrape timeout); alert ServiceDown fires after 1 min |
 | Only 8 containers, no `prometheus`/`grafana` in `dc ps` | The deploy ran the previous `deploy.sh` (step 2b): run `deploy.sh <sha>` once by hand |
 | deploy: `Prometheus did not load the new config` | The app IS deployed; Prometheus kept the previous config/rules. The lines above the error are Prometheus's reason (usually a rule that doesn't parse). Fix it in a PR; check locally with `promtool check rules` (the `docker run ... promtool` line in `alerts.yml`) |
+| Explore → Loki shows nothing | `dc ps alloy loki` (alloy must be healthy, loki running); `dc logs --tail=30 alloy` (push errors to Loki?); `curl -s localhost:3100/ready` on the VM ("ready" after ~15 s) |
+| A new container's logs are missing | Alloy only collects the compose project `flashsale` and looks for new containers every 10 s |
 | A changed alert rule isn't live (deploys before 2026-12-13, or right after the merge that added the reload) | Prometheus reads its files only at start: `dc kill -s HUP prometheus`, then "Which rules are live?" above |
 | A panel says "No data" | Nothing happened yet (e.g. no failed orders; Kafka producer metrics appear only after the first order since a restart), or the metric name changed: the CI `obs-check` lists panels without data |
 
@@ -539,7 +546,7 @@ How long: ~15 min of setup, then ~8 min per run (1 setup + 1 ramp + 5 hold + ~1 
 Every new SSH window forgets it, so run this first in VM-1 **and** VM-2:
 ```bash
 alias dc='docker compose -f /opt/flashsale/src/deploy/compose.yml -f /opt/flashsale/src/deploy/compose.obs.yml --env-file /opt/flashsale/.env'
-dc ps --format 'table {{.Name}}\t{{.Status}}'          # expect 11 containers, all "Up ... (healthy)"
+dc ps --format 'table {{.Name}}\t{{.Status}}'          # expect 13 containers (11 before step C1), all "Up ... (healthy)"; loki shows only "Up" (no health check)
 ```
 
 ### Step 2 (VM-1): raise the login/register limits and lower trace sampling
@@ -847,7 +854,7 @@ Wait 2 minutes, then the next drill from 2a (new drill product).
 ### Step 3: back to normal, and what to send
 Section 15 step 7 (remove the LOADTEST block, redeploy, check). Then check nothing was left changed:
 ```bash
-dc ps --format 'table {{.Name}}\t{{.Status}}'                                 # 11 containers, all healthy
+dc ps --format 'table {{.Name}}\t{{.Status}}'                                 # 13 containers, all healthy (loki: "Up")
 dc exec -T payment-service sh -c 'echo $PAYMENT_PROVIDER_LATENCY_MS'          # 100 (or your .env value)
 ```
 Send, per drill: the drill script output, the k6 block, the `verify-invariants.sh` output after (and before, if a

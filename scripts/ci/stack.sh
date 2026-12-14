@@ -5,11 +5,12 @@
 #   bash scripts/ci/stack.sh up            # secrets + keys, build the 5 images, start, wait until healthy
 #   bash scripts/ci/stack.sh kafka-check   # every consumer group has partitions (fresh volume, auto-create off)
 #   bash scripts/ci/stack.sh obs-check     # Prometheus targets up, real metric/label names, Grafana dashboards,
-#                                          # one e2e order = one trace across 4 services in Zipkin
+#                                          # one e2e order = one trace across 4 services in Zipkin, and its log
+#                                          # lines in Loki (step C1)
 #   bash scripts/ci/stack.sh logs          # on failure: status + last log lines of every container
 #   bash scripts/ci/stack.sh down          # stop and delete everything, volumes included
 #
-# Works on Linux with Docker (CI). Not for the 8 GB laptop: it starts all 11 containers (~6.2 GiB of limits).
+# Works on Linux with Docker (CI). Not for the 8 GB laptop: it starts all 13 containers (~6.75 GiB of limits).
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -48,7 +49,7 @@ up() {
     echo "  $service built in $(( $(date +%s) - start )) s"
   done
 
-  log "Starting all containers: 8 of the app + Prometheus + Grafana + Zipkin (fresh volumes)"
+  log "Starting all containers: 8 of the app + Prometheus + Grafana + Zipkin + Loki + Alloy (fresh volumes)"
   start=$(date +%s)
   compose up -d
   wait_healthy 600
@@ -82,7 +83,7 @@ kafka_check() {
 obs_check() {
   # Published on the runner's loopback by compose.obs.yml. Overridable to test this function from another container.
   local prom=${PROM_URL:-http://127.0.0.1:9090} grafana=${GRAFANA_URL:-http://127.0.0.1:3000/grafana}
-  local zipkin=${ZIPKIN_URL:-http://127.0.0.1:9411}
+  local zipkin=${ZIPKIN_URL:-http://127.0.0.1:9411} loki=${LOKI_URL:-http://127.0.0.1:3100}
   local grafana_auth
   grafana_auth="admin:$(grep '^GRAFANA_ADMIN_PASSWORD=' "$ENV_FILE" | cut -d= -f2-)"
   query() { curl -fsS --get --data-urlencode "query=$1" "$prom/api/v1/query"; }
@@ -154,12 +155,14 @@ obs_check() {
   [ -z "$firing" ] || die "alerts firing on a healthy stack: $firing"
   echo "  ok"
 
-  log "Grafana: health, datasources (Prometheus, Zipkin), 5 dashboards"
+  log "Grafana: health, datasources (Prometheus, Zipkin, Loki), 5 dashboards"
   curl -fsS "$grafana/api/health" | jq -e '.database == "ok"' >/dev/null || die "Grafana /api/health not ok"
   curl -fsS -u "$grafana_auth" "$grafana/api/datasources/uid/prometheus/health" | jq -e '.status == "OK"' >/dev/null \
     || die "Grafana cannot query Prometheus"
   curl -fsS -u "$grafana_auth" "$grafana/api/datasources/uid/zipkin/health" | jq -e '.status == "OK"' >/dev/null \
     || die "Grafana cannot query Zipkin"
+  curl -fsS -u "$grafana_auth" "$grafana/api/datasources/uid/loki/health" | jq -e '.status == "OK"' >/dev/null \
+    || die "Grafana cannot query Loki"
   curl -fsS -u "$grafana_auth" "$grafana/api/search?type=dash-db" | jq -e 'length == 5' >/dev/null \
     || die "expected 5 provisioned dashboards"
   echo "  ok"
@@ -175,11 +178,25 @@ obs_check() {
       echo "  no data  $file: $expr"
       nodata=$((nodata + 1))
     fi
-  done < <(jq -r '.panels[].targets[] | [input_filename, (.expr | gsub("[$]__rate_interval"; "1m")
-             | gsub("[$]__range"; "1h") | gsub("[$]job"; ".*"))] | @tsv' "$ROOT"/deploy/grafana/dashboards/*.json \
-           | sed "s|$ROOT/deploy/grafana/dashboards/||")
+  done < <(jq -r '.panels[] | select(.datasource.type == "prometheus") | .targets[] | [input_filename,
+             (.expr | gsub("[$]__rate_interval"; "1m") | gsub("[$]__range"; "1h") | gsub("[$]job"; ".*"))] | @tsv' \
+             "$ROOT"/deploy/grafana/dashboards/*.json | sed "s|$ROOT/deploy/grafana/dashboards/||")
+  # Loki panels (step C1): LogQL against Loki. A log query ({...}) runs as a range query, a metric query (rate,
+  # count_over_time) as an instant query. Errors fail; "no data" is fine (no ERROR line yet on a healthy stack).
+  local endpoint
+  while IFS=$'\t' read -r file expr; do
+    endpoint=query
+    [[ "$expr" == "{"* ]] && endpoint=query_range
+    result=$(curl -sS --get --data-urlencode "query=$expr" "$loki/loki/api/v1/$endpoint")
+    if [ "$(jq -r .status <<<"$result" 2>/dev/null)" != success ]; then
+      echo "  ERROR    $file (Loki): $expr -> $result"
+      errors=$((errors + 1))
+    fi
+  done < <(jq -r '.panels[] | select(.datasource.type == "loki") | .targets[] | [input_filename,
+             (.expr | gsub("[$]job"; ".+"))] | @tsv' "$ROOT"/deploy/grafana/dashboards/*.json \
+             | sed "s|$ROOT/deploy/grafana/dashboards/||")
   [ "$errors" -eq 0 ] || die "$errors dashboard queries fail"
-  echo "  all queries run ($nodata without data right now)"
+  echo "  all queries run ($nodata Prometheus queries without data right now)"
 
   # Step 4.2: the e2e order must be ONE trace from the gateway to payment. A break anywhere (outbox, Kafka headers,
   # the bulkhead thread) splits it into several traces, each with fewer services. Spans arrive asynchronously
@@ -198,6 +215,30 @@ obs_check() {
     sleep 5
   done
   echo "  $(jq -r '"trace \(.id): \(.spans) spans from \(.services | join(", "))"' <<<"$best")"
+
+  # Step C1: the same order's log lines reached Loki through Alloy, findable by the trace id they carry (a JSON
+  # field, not a label). Alloy discovers new containers every 10 s and Loki makes lines queryable within seconds.
+  log "Loki: the e2e order's log lines, found by its trace id"
+  local trace_id lines
+  trace_id=$(jq -r .id <<<"$best")
+  deadline=$(( $(date +%s) + 60 ))
+  while :; do
+    lines=$(curl -fsS --get --data-urlencode "query={service=~\".+-service\"} |= \"$trace_id\"" \
+      --data-urlencode "since=1h" --data-urlencode "limit=200" "$loki/loki/api/v1/query_range" \
+      | jq -c '[.data.result[] | {service: .stream.service, n: (.values | length)}]
+               | group_by(.service) | map({service: .[0].service, lines: (map(.n) | add)})')
+    [ "$(jq 'length' <<<"$lines")" -ge 1 ] && break
+    [ "$(date +%s)" -lt "$deadline" ] || die "no log line with trace id $trace_id in Loki after 60 s"
+    sleep 5
+  done
+  echo "  $(jq -r 'map("\(.service): \(.lines)") | join(", ")' <<<"$lines") line(s) with trace $trace_id"
+
+  # Cardinality guard: only these index labels. A label per traceId/userId/order would create a stream per request.
+  log "Loki: index labels are only service, container, level"
+  local labels
+  labels=$(curl -fsS "$loki/loki/api/v1/labels" | jq -c '.data - ["container", "level", "service"]')
+  [ "$labels" = "[]" ] || die "unexpected Loki labels (cardinality): $labels"
+  echo "  ok"
 }
 
 logs() {
