@@ -74,6 +74,16 @@ jobs:
     # scripts/ci/stack.sh keeps its throwaway .env and keys in $RUNNER_TEMP/flashsale-stack.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # The 5 service jars, built here from setup-java's Maven cache like the test job (in parallel with it, so the
+      # stack job doesn't wait). stack.sh builds the images from them the way Deploy does, without Maven inside
+      # Docker (decision 011 section 10): that Maven step failed 3 times on downloads from Maven Central.
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Build the service jars (tests run in the test job)
+        run: ./mvnw -B -ntp -DskipTests package -pl auth-service,catalog-service,order-service,payment-service,gateway-service -am
       # Builds the 5 runtime images and starts the whole deploy/compose.yml: catches what tests on a full JDK can't
       # (e.g. a JDK module missing in the JRE image, step 2.8) and a broken compose file.
       - name: Start the stack

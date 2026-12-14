@@ -2,7 +2,8 @@
 # The whole platform on a throwaway GitHub Actions runner (step 3.2, ci.yml job "stack"): the same
 # deploy/compose.yml as the VM, local amd64 images, fresh volumes, throwaway secrets.
 #
-#   bash scripts/ci/stack.sh up            # secrets + keys, build the 5 images, start, wait until healthy
+#   bash scripts/ci/stack.sh up            # secrets + keys, build the 5 images from the jars in */target (built
+#                                          # before by ci.yml), start, wait until healthy
 #   bash scripts/ci/stack.sh kafka-check   # every consumer group has partitions (fresh volume, auto-create off)
 #   bash scripts/ci/stack.sh obs-check     # Prometheus targets up, real metric/label names, Grafana dashboards,
 #                                          # one e2e order = one trace across 4 services in Zipkin, and its log
@@ -40,15 +41,9 @@ up() {
   chmod 600 "$KEYS_DIR/jwt-private.pem"
   compose config --quiet
 
-  # One after the other: the builds share one Maven cache mount, and parallel writes to one ~/.m2 aren't safe.
-  local service start
-  for service in "${SERVICES[@]}"; do
-    log "Building $service"
-    start=$(date +%s)
-    compose build --quiet "$service"
-    echo "  $service built in $(( $(date +%s) - start )) s"
-  done
+  build_images
 
+  local start
   log "Starting all containers: 8 of the app + Prometheus + Grafana + Zipkin + Loki + Alloy (fresh volumes)"
   start=$(date +%s)
   compose up -d
@@ -57,6 +52,37 @@ up() {
   compose ps --format 'table {{.Name}}\t{{.Status}}'
   # shellcheck disable=SC2046 # one argument per container id
   docker stats --no-stream --format 'table {{.Name}}\t{{.MemUsage}}\t{{.CPUPerc}}' $(compose ps -q)
+}
+
+# The 5 images, built from jars that are already on the runner (ci.yml builds them with ./mvnw and setup-java's
+# Maven cache, like the test job), the same way Deploy builds them: JAR_FROM=jar-prebuilt + a "jars" build context
+# (decision 011 section 10). No Maven inside Docker, so no Maven Central download there: the old `compose build`
+# failed 3 times on it (PRs #45, #50, #51). Image name and PORT come from the compose file, so nothing is repeated
+# here; compose then finds the images and doesn't build. A failed build prints its whole output.
+build_images() {
+  local jars=$WORK/jars config service jar file image port start
+  config=$(compose config --format json)
+  mkdir -p "$jars"
+  for service in "${SERVICES[@]}"; do
+    jar=""
+    for file in "$ROOT/$service/target/$service"-*.jar; do   # *.jar does not match *.jar.original
+      [ -f "$file" ] && jar=$file
+    done
+    [ -n "$jar" ] || die "no jar in $service/target: build the jars first (./mvnw -DskipTests package, as ci.yml does)"
+    mkdir -p "$jars/$service/target"
+    cp "$jar" "$jars/$service/target/"
+    image=$(jq -r --arg s "$service" '.services[$s].image' <<<"$config")
+    port=$(jq -r --arg s "$service" '.services[$s].build.args.PORT' <<<"$config")
+    log "Building $image from $(basename "$jar") (prebuilt jar, no Maven)"
+    start=$(date +%s)
+    if ! docker build --progress=plain -f "$ROOT/deploy/Dockerfile" --build-arg SERVICE="$service" \
+        --build-arg PORT="$port" --build-arg JAR_FROM=jar-prebuilt --build-context jars="$jars" -t "$image" "$ROOT" \
+        > "$WORK/build-$service.log" 2>&1; then
+      cat "$WORK/build-$service.log"
+      die "image build failed: $service (full output above)"
+    fi
+    echo "  built in $(( $(date +%s) - start )) s"
+  done
 }
 
 # With KAFKA_AUTO_CREATE_TOPICS_ENABLE=false a consumer whose topic doesn't exist yet gets no partitions until the
