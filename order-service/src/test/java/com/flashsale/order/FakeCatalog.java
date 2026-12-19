@@ -10,6 +10,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -27,6 +28,10 @@ final class FakeCatalog {
     private final Map<Long, Integer> stock = new ConcurrentHashMap<>();
     private final Map<Long, BigDecimal> prices = new ConcurrentHashMap<>();
     private volatile long delayMillis;
+    /** Extra delay for reserve calls only (incident 015: the reserve is slow, the release afterwards is not). */
+    private volatile long reserveDelayMillis;
+    /** Requests being handled right now; a test waits for 0 to see what a late request finally did. */
+    private final AtomicInteger inFlight = new AtomicInteger();
     /** W3C trace context of the last request (OrderTracingIT): order-service must pass its trace on to catalog. */
     private volatile String lastTraceparent;
     /** +1 on every reset(): a slow request from an earlier test must not change the next test's stock. */
@@ -65,19 +70,47 @@ final class FakeCatalog {
         delayMillis = millis;
     }
 
+    void delayReserves(long millis) {
+        reserveDelayMillis = millis;
+    }
+
+    /** Waits until every request that reached the fake has been handled (or the deadline passed). */
+    void awaitIdle(long maxMillis) {
+        long deadline = System.currentTimeMillis() + maxMillis;
+        while (inFlight.get() > 0 && System.currentTimeMillis() < deadline) {
+            sleep(20);
+        }
+        if (inFlight.get() > 0) {
+            throw new IllegalStateException(inFlight.get() + " request(s) still in flight after " + maxMillis + " ms");
+        }
+    }
+
     void reset() {
         generation.incrementAndGet();
         stock.clear();
         prices.clear();
         delayMillis = 0;
+        reserveDelayMillis = 0;
         lastTraceparent = null;
     }
 
     private void handle(HttpExchange exchange) throws IOException {
+        inFlight.incrementAndGet();
+        try {
+            handleCounted(exchange);
+        } finally {
+            inFlight.decrementAndGet();
+        }
+    }
+
+    private void handleCounted(HttpExchange exchange) throws IOException {
         lastTraceparent = exchange.getRequestHeaders().getFirst("traceparent");
         long startedIn = generation.get();
         if (delayMillis > 0) {
             sleep(delayMillis);
+        }
+        if (reserveDelayMillis > 0 && exchange.getRequestURI().getPath().endsWith("/reserve")) {
+            sleep(reserveDelayMillis);
         }
         if (startedIn != generation.get()) {
             // The client gave up long ago (read timeout) and the test that sent it has ended: touch nothing.

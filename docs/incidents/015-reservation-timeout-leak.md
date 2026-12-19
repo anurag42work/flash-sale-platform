@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Reproduced, not fixed** (2026-12-04). Fix planned in continuation step C2 (reservation ids with a TTL and idempotent release), see "Fix (planned)" |
+| Status | **Reproduced on the VM (2026-12-04) and in a test (2026-12-18), fix in progress** (continuation step C2a, branch `incident/015-reservation-ids`). Failing test: `OrderFlowIT.reserveCommittedAfterTheReadTimeoutIsReleased` |
 | Service | order-service (`OrderService.create`, `CatalogClient`), catalog-service (`POST /internal/...reserve`) |
 | Found by | `loadtest/flash-sale.js` (step 5.1), checked by `scripts/vm/verify-invariants.sh` |
 | Branch | found on `test/flash-sale-order-latency` (recorded only; no code change) |
@@ -27,6 +27,11 @@ moment.
 
 The 20-shopper dry run before it (10 units, 15:34Z) passed every check: the leak needs enough concurrency for the
 catalog call to take longer than order-service's timeout.
+
+**In a test (2026-12-18):** `OrderFlowIT.reserveCommittedAfterTheReadTimeoutIsReleased`. The fake catalog answers a
+reserve after 1.5 s (read timeout in the test: 500 ms) but still applies it. Order-service answers 503 and saves no
+order; once the fake has handled every request, the stock must be back to its start value (5). Today it is 4: the
+unit is lost, the same as on the VM.
 
 ## Evidence (VM, after the run; counters since the containers started, which includes the 20-shopper dry run)
 | Evidence | If the explanation below is right | Measured |

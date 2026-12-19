@@ -109,6 +109,25 @@ class OrderFlowIT {
         assertThat(ordersOf(user)).isZero();
     }
 
+    /**
+     * Incident 015: the reserve commits in catalog, but only after order-service's read timeout. A timeout is an
+     * unknown outcome, not a failure: once every request has been handled, no unit may be left reserved without an
+     * order. Today order-service releases only the reservations it got an answer for, so the unit is lost.
+     */
+    @Test
+    void reserveCommittedAfterTheReadTimeoutIsReleased() {
+        CATALOG.product(1, "10.00", 5);
+        CATALOG.delayReserves(1_500); // the reserve commits 1.5 s in, the 500 ms read timeout fired long before
+        UUID user = UUID.randomUUID();
+
+        ResponseEntity<Map<String, Object>> response = createOrder(user, line(1, 1));
+        CATALOG.awaitIdle(5_000); // until the late reserve (and any release) has been applied
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        assertThat(ordersOf(user)).isZero();
+        assertThat(CATALOG.stock(1)).as("no order exists, so no unit may stay reserved").isEqualTo(5);
+    }
+
     @Test
     void usersSeeOnlyTheirOwnOrders() {
         CATALOG.product(1, "10.00", 10);
