@@ -84,12 +84,15 @@ watch_for() { # <seconds> <service>...: one status line every 5 s
 }
 
 # Recovered = every container healthy and no outbox row (order or payment) unsent for more than 10 s.
+# A running container without a health check counts as healthy (Loki is distroless), the same rule as wait_healthy in
+# scripts/vm/lib.sh.
 wait_recovered() { # [timeout seconds, default 300]
   local timeout=${1:-300} deadline unhealthy counts o_oldest p_oldest
   deadline=$(( $(date +%s) + timeout ))
   while :; do
-    unhealthy=$(compose ps --all --format '{{.Service}} {{.Health}}' 2>/dev/null \
-      | awk '$2 != "healthy" { printf "%s%s(%s)", sep, $1, ($2 == "" ? "no health" : $2); sep = " " }')
+    unhealthy=$(compose ps --all --format '{{.Service}} {{.State}} {{.Health}}' 2>/dev/null \
+      | awk '!($3 == "healthy" || ($3 == "" && $2 == "running")) {
+          printf "%s%s(%s)", sep, $1, ($3 == "" ? $2 "/no-healthcheck" : $3); sep = " " }')
     counts=$(db_counts)
     mark "${unhealthy:-all healthy} | $counts"
     o_oldest=$(sed -n 's/.*order outbox unsent [0-9]* (oldest \([0-9]*\)s).*/\1/p' <<<"$counts")
