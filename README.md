@@ -79,12 +79,12 @@ Numbers 010-014 are reserved for the next steps (see [What I'd do next](#what-id
 | 007 | Missing index on `orders(user_id, created_at)` | Page query 1.700 ms, 278 pages read; order list at 200 RPS **failed** (p95 2694 ms, CPU 97 %) | Composite index (Flyway V7) | **0.148 ms**, 14 pages; 200 RPS **passed** (p95 273 ms, CPU 66 %) | [incident](docs/incidents/007-missing-index.md) |
 | 008 | Database pool exhaustion | Requests queued up to **7.2 s** for a connection (30 s allowed) | Connection wait at most 2 s → 503 `SERVICE_BUSY` + `Retry-After`; leak detection for connections held > 10 s | Wait max **2.1-2.7 s**, overload answered fast with 503. Same-day A/B: the fix costs nothing at 200 RPS; at 300 RPS the VM's CPU is the limit for every version | [incident](docs/incidents/008-pool-exhaustion.md) |
 | 009 | Product reads hammer the database | Full mix 200 RPS **failed**: p95 1420 ms, 1.24 % errors, CPU 94 % | Cache-aside in Redis (versioned list keys, TTL with jitter, single-flight against stampedes, fail open) | **Passed**: p95 112-116 ms, 0 errors, CPU 81-82 %; list cache hits 94 % | [incident](docs/incidents/009-product-cache.md) |
-| 015 | Stock lost when catalog answers after order-service's timeout | Flash sale 200 shoppers / 100 units: **28 units lost** (reserved, no order) | Planned: reservation ids with a TTL and an idempotent release | **Open** (next step). The crash form was seen too: 1 unit in failure drill 4 | [incident](docs/incidents/015-reservation-timeout-leak.md) |
+| 015 | Stock lost when catalog answers after order-service's timeout | Flash sale 200 shoppers / 100 units: **28 units lost** (reserved, no order) | Every reservation has a name (order id, product id), a status and a TTL; release by that name is idempotent | Same run: **0 units lost**. Order-service killed mid-order (drill 4): its unit came back by itself after the 15 min TTL | [incident](docs/incidents/015-reservation-timeout-leak.md) |
 | 016 | Gateway requests hang after a Redis restart | Drill 1, twice: **~1080 × 504** after Redis was back (its client reconnected 91 s later) | Narrowed, not proven: the Redis client reconnects late and the rate limiter's call has no timeout of its own | **Open** | [incident](docs/incidents/016-gateway-redis-reconnect-hang.md) |
 | 017 | Unavailable dependency answered 500 ("our bug") | Drill 4 (order-service killed): **443 × 500**; drill 5 (Postgres restart): 500s on product reads | Gateway: unreachable service → 503 + `Retry-After`; services: lost DB connection (SQLState 08 / 57P0x, measured in a test) → 503 | Drill 4: **419 × 503, 0 × 500**; drill 5: **21 × 503, 0 × 500** | [incident](docs/incidents/017-unavailable-dependency-500.md) |
 | 018 | Circuit-breaker alert never fired | Drill 3: breaker open ~105 s of 125 s, alert only **pending** | Alert on the share of time open (`avg_over_time ... [2m] > 0.5`), promtool test with an open/half-open flip | Drill 3 again: **firing 102 s** into the outage (predicted ~100 s) | [incident](docs/incidents/018-breaker-alert-flapping.md) |
 
-Every choice with its alternative and trade-off: [docs/decisions/](docs/decisions/) (023 records).
+Every choice with its alternative and trade-off: [docs/decisions/](docs/decisions/) (25 records).
 
 ## Performance
 
@@ -108,16 +108,17 @@ same VM, by fixing measured bottlenecks one at a time.
 **Volume** (`loadtest/volume.js`, 2026-12-04): the same mix at 200 RPS for 10 minutes: **120 001 requests, 0 failed,
 p50 42 ms, p95 67 ms, p99 160 ms**, VM CPU 74 %.
 
-**Flash sale** (`loadtest/flash-sale.js`, 2026-12-04, one product, everyone orders at the same moment, every 10th
-shopper retries with the same key):
+**Flash sale** (`loadtest/flash-sale.js`, one product, everyone orders at the same moment, every 10th shopper retries
+with the same key):
 
-| Shoppers | Stock | Accepted | Out of stock | Other | Stock check after |
-|---:|---:|---:|---:|---|---|
-| 20 | 10 | 10 | 10 | – | PASS (no overselling, 1 retry replayed) |
-| 200 | 100 | 72 | 5 | **123 × 503** (order p95 5.7 s) | **FAIL: 28 units lost** → [incident 015](docs/incidents/015-reservation-timeout-leak.md) |
+| Date | Shoppers | Stock | Accepted | Out of stock | Other | Stock check after |
+|---|---:|---:|---:|---:|---|---|
+| 2026-12-04 | 20 | 10 | 10 | 10 | – | PASS (no overselling, 1 retry replayed) |
+| 2026-12-04 | 200 | 100 | 72 | 5 | **123 × 503** (order p95 5.7 s) | **FAIL: 28 units lost** → [incident 015](docs/incidents/015-reservation-timeout-leak.md) |
+| 2026-12-19, after the 015 fix | 200 | 100 | 85 | 48 | **67 unexpected** (order p95 5.9 s) | **PASS: 0 units lost** |
 
-No run oversold and no buyer got two orders. The 200-shopper run found incident 015, still open; that's the next
-fix. Larger shopper counts were not run (not measured).
+No run oversold and no buyer got two orders. The stock is now correct, but the burst is still too slow: 67 of 200
+shoppers got neither an order nor "out of stock". That's the next fix. Larger shopper counts were not run (not measured).
 
 ## Failure drills
 
@@ -130,7 +131,7 @@ duplicates, stuck keys, outbox, Kafka lag, dead-letter topics), and how long rec
 | 1 Redis stopped 60 s | nothing while down (rate limiter fails open); **~1080 × 504 after Redis came back** | correct | incident 016 (open) |
 | 2 Kafka stopped 120 s | nothing: 0 errors | correct, 1380 outbox events drained in 32 s | none: the outbox works |
 | 3 Payment provider 5 s for 2 min | nothing: 0 errors; ~1500 orders failed fast instead of hanging | correct, stock released | alert never fired → incident 018, **fixed: fires at 102 s** |
-| 4 order-service killed (SIGKILL) | orders failed while it was down (~50 s) | first round correct; rerun: **1 unit lost, 2 idempotency keys stuck** (requests in flight at the kill) | 500 instead of 503 → incident 017, **fixed: 419 × 503**; the crash form of 015 (open) |
+| 4 order-service killed (SIGKILL) | orders failed while it was down (~50 s) | first round correct; rerun: **1 unit lost, 2 idempotency keys stuck** (requests in flight at the kill); after the 015 fix: **stock correct**, 1 more key stuck | 500 instead of 503 → incident 017, **fixed: 419 × 503**; the crash form of 015, **fixed: the unit came back after its TTL**; stuck keys (open) |
 | 5 Postgres restarted | 0.02-0.05 % errors | correct | 500s on a lost connection → incident 017, **fixed: 21 × 503, 0 × 500** |
 
 Nothing was ever duplicated and nothing went to a dead-letter topic.
@@ -295,9 +296,9 @@ for the full flow through `localhost:8080`. The whole stack with observability (
 ## What I'd do next
 
 Open, in the order I'd do them:
-1. **Fix incident 015**: reservations with an id and a TTL, released idempotently, so a timeout or a crash between
-   "reserve" and "order saved" can't lose stock; and a reservation path for one hot product that doesn't queue on a
-   single database row (Redis Lua). Also clears the stuck idempotency keys seen in drill 4.
+1. **Stuck idempotency keys** (seen in drill 4): treat a key that has been "in progress" for minutes as abandoned. Then
+   **the flash-sale burst**: measure where the seconds go when 200 shoppers order one product, and fix that (candidate:
+   reserve in Redis with a Lua script instead of queueing on one database row).
 2. **Fix incident 016** (gateway hang after a Redis restart): first a gateway test that restarts Redis under load.
 3. **502 instead of 500** when a service dies in the middle of a request (outcome unknown), and a circuit breaker
    per gateway route so requests don't wait 2 s each on a stopped service.
