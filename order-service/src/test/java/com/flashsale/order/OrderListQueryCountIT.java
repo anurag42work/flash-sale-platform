@@ -64,7 +64,7 @@ class OrderListQueryCountIT {
         Instant start = Instant.parse("2026-11-01T10:00:00Z");
         tx.executeWithoutResult(status -> {
             for (int i = 0; i < ORDERS; i++) {
-                Order order = Order.pending(user, start.plusSeconds(i)); // i = 19 is the newest
+                Order order = Order.pending(UUID.randomUUID(), user, start.plusSeconds(i)); // i = 19 is the newest
                 order.addItem(100 + i, 1, new BigDecimal("10.00"));
                 order.addItem(200 + i, 2, new BigDecimal("2.50"));
                 orders.save(order);

@@ -55,6 +55,6 @@ class CatalogApplicationIT {
                         + "WHERE table_schema = 'public' AND table_name <> 'flyway_schema_history'",
                 String.class);
 
-        assertThat(tables).containsExactlyInAnyOrder("products", "inventory", "processed_events");
+        assertThat(tables).containsExactlyInAnyOrder("products", "inventory", "processed_events", "reservations");
     }
 }

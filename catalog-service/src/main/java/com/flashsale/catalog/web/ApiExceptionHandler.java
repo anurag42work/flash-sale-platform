@@ -1,6 +1,7 @@
 package com.flashsale.catalog.web;
 
 import com.flashsale.catalog.inventory.OutOfStockException;
+import com.flashsale.catalog.inventory.ReservationClosedException;
 import com.flashsale.catalog.product.DuplicateSkuException;
 import com.flashsale.catalog.product.ProductNotFoundException;
 import com.flashsale.common.db.DatabaseErrors;
@@ -55,6 +56,14 @@ class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.CONFLICT, ex.getMessage());
         problem.setProperty("code", "OUT_OF_STOCK");
         problem.setProperty("productId", ex.getProductId());
+        return problem;
+    }
+
+    /** 410, not 409: order-service reads 409 as "out of stock", which this is not (incident 015). */
+    @ExceptionHandler(ReservationClosedException.class)
+    ProblemDetail reservationClosed(ReservationClosedException ex) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.GONE, ex.getMessage());
+        problem.setProperty("code", "RESERVATION_CLOSED");
         return problem;
     }
 
