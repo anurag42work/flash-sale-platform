@@ -5,10 +5,6 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
 
 ## High
 
-- [ ] **Prove the incident 015 fix on the VM.** Reservation ids, idempotent release and a TTL are written and tested
-  ([incident 015](incidents/015-reservation-timeout-leak.md), [decision 025](decisions/025-reservation-ids.md)). Still
-  to run after the deploy: the 200-shopper flash sale with the stock check PASS (before: 28 and 24 units lost), and
-  drill 4 again (before: 1 unit lost at the kill; it must come back within ~16 minutes).
 - [ ] **A release after a commit with an unknown outcome** (source: decision 025). If the connection breaks exactly while
   the order commits, order-service releases the stock although the order may exist → that order has no stock. Fix:
   after such an error, check whether the order exists before releasing (or leave it to the TTL).
@@ -34,6 +30,11 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
   lease (`updated_at` older than N minutes = reclaimable) and store the response in the order transaction. → Continuation plan.
   **Also after a crash, seen on the VM:** failure drill 4 rerun (2026-12-13) left 2 keys `IN_PROGRESS`, created at
   15:14:58.006Z/.011Z = the second order-service was killed (same fix; see also the Low item from step 1.7).
+  Drill 4 on 2026-12-19 left one more (4 → 5).
+- [ ] **Product reads slower on 2026-12-19 than on 2026-12-13** (source: drill 4 after the 015 fix). Same load (100 RPS),
+  product list p50 174 ms / p95 953 ms, before 42 / 116 ms. Cause unknown. Measure before C2b: `baseline.js` 100 RPS
+  without a drill, a warm-up run first, with `vmstat` and `docker stats` on the VM. New since 2026-12-13: Loki + Alloy
+  (C1) and the 015 fix.
 - [ ] **A connection broken mid-request answers 500** (source: failure drill 4 rerun, 2026-12-13). 3 ×
   `POST /api/orders` at the SIGKILL second: gateway `Connection prematurely closed BEFORE response` (2) /
   `Connection reset` (1) → 500. Not incident 017's case (the service was reachable) and not 503 (the outcome is

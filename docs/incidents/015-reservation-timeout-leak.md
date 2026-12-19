@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | **Reproduced on the VM (2026-12-04) and in a test (2026-12-18), fix in progress** (continuation step C2a, branch `incident/015-reservation-ids`). Failing test: `OrderFlowIT.reserveCommittedAfterTheReadTimeoutIsReleased` |
+| Status | **Fixed and proven on the VM (2026-12-19, `8744fdf`)**: 0 units lost in the flash sale (before: 28 and 24); the unit reserved by a crashed order came back by itself. Reproduced on the VM (2026-12-04) and in a test (2026-12-18): `OrderFlowIT.reserveCommittedAfterTheReadTimeoutIsReleased` |
 | Service | order-service (`OrderService.create`, `CatalogClient`), catalog-service (`POST /internal/...reserve`) |
 | Found by | `loadtest/flash-sale.js` (step 5.1), checked by `scripts/vm/verify-invariants.sh` |
 | Branch | found on `test/flash-sale-order-latency` (recorded only; no code change) |
@@ -87,11 +87,31 @@ holds order-service threads longer during exactly the bursts where they are scar
 ## Before / after
 Flash sale, 200 shoppers on 100 units, on the VM:
 
-| | Before (2026-12-04, `95ff7ec`) | Before, again (2026-12-19, `d43c3ef`) | After |
+| | Before (2026-12-04, `95ff7ec`) | Before, again (2026-12-19, `d43c3ef`) | After (2026-12-19, `8744fdf`) |
 |---|---|---|---|
-| Accepted / 409 / unexpected | 72 / 5 / 123 | 70 / 21 / 107 | not run yet (needs the deploy) |
-| Stock check (= 100) | **FAIL: 72** (28 units lost) | **FAIL: 76** (24 units lost) | |
-| Order p95 | 5723 ms | 10759 ms | |
+| Accepted / 409 / unexpected | 72 / 5 / 123 | 70 / 21 / 107 | 85 / 48 / 67 |
+| Stock check (= 100) | **FAIL: 72** (28 units lost) | **FAIL: 76** (24 units lost) | **PASS: 100** (0 units lost) |
+| Order p95 | 5723 ms | 10759 ms | 5883 ms |
 
-JSON of the second run: [2026-12-19](../../loadtest/results/2026-12-19-0400Z-flash-sale-200users.json).
-The fix makes the stock correct; it does not make catalog faster, so 503s are still expected in the after-run (C2b).
+JSON: [before, again](../../loadtest/results/2026-12-19-0400Z-flash-sale-200users.json),
+[after](../../loadtest/results/2026-12-19-1552Z-flash-sale-200users.json). Only the stock row is the proof. The other
+rows vary from run to run, and the fix doesn't make catalog faster.
+
+**Flash sale after the fix** (product 440037): 10 available + 90 held = 100. Reservations: 90 CONFIRMED (= the 90
+CONFIRMED orders) and 72 RELEASED; none open, none EXPIRED. So every unit came back through a release and the expiry job
+wasn't needed. (A RELEASED row can also be a tombstone that never took a unit, so 72 is not "72 units taken".)
+
+**The crash form, drill 4 after the fix** (order-service killed under load at 16:06:14Z, product 440038, 100 000 units;
+[drill](../failure-drills.md#drill-4-after-the-incident-015-fix-2026-12-19-8744fdf)):
+
+| | Available | Held by orders | Reserved without an order | Sum |
+|---|---|---|---|---|
+| Before the fix (2026-12-13) | – | – | 1, for good | **99 999** |
+| After the load ended | 96 952 | 3 047 | 1 (RESERVED, waiting for its TTL) | 100 000 |
+| 16:24:23Z, 18 min after the kill | **96 953** | 3 047 | 0 (the row is EXPIRED) | **100 000** |
+
+**Still open, not part of this incident:**
+- 67 shoppers got an unexpected answer: catalog is still slow under the burst (C2b).
+- 48 shoppers got 409 "out of stock" although 10 units were left at the end. Likely reason (not traced): a unit is taken
+  while its order is being decided, and comes back if that order fails or is given up.
+- Idempotency keys stuck IN_PROGRESS (todo, next step): 4 from before these runs, 5 after the drill.

@@ -266,4 +266,26 @@ p95 78 ms, 0 % errors). Drills: 3 [12-13 1507Z](../loadtest/results/2026-12-13-1
 
 **Overall (after the fixes):** the alert now fires during a provider outage, and an unreachable service or a lost
 database connection answers 503 instead of 500. Still open from the drills: incident 016 (gateway hang after a
-Redis restart), the crash form of 015 (C2), and 502 for a connection broken mid-request.
+Redis restart), the crash form of 015 (C2; fixed since, see below), and 502 for a connection broken mid-request.
+
+---
+
+## Drill 4 after the incident 015 fix (2026-12-19, `8744fdf`)
+Same setup (100 RPS, hold 6 m), product 440038, killed 16:06:14Z, started again 16:06:39Z.
+
+- **Stock: nothing lost.** After the load: 96 952 available + 3 047 held + **1 reserved without an order** = 100 000.
+  At 16:24:23Z the expiry job had given that unit back: 96 953 + 3 047 = 100 000, reservations 3047 CONFIRMED,
+  328 RELEASED (= the 328 FAILED orders), **1 EXPIRED**. In the 2026-12-13 rerun such a unit was lost for good.
+  **The crash form of [incident 015](incidents/015-reservation-timeout-leak.md) is proven fixed.**
+- **No accepted order lost:** k6 counted 3375 successful order requests; the database has 3047 + 328 = 3375 orders.
+- Users: orders 13.42 % errors (523 requests), p95 2101 ms; reads 1 error. Statuses not collected from Nginx this time.
+- **Stuck idempotency keys: 4 → 5** (one new). Still open, the next step. Outbox empty, lag 0, DLT 0.
+- **Recovery:** every container with a health check was healthy 57 s after the kill, and no outbox row was older than
+  1 s from then on. The script still printed "NOT RECOVERED after 300 s": it waited for a health status from Loki,
+  which has no health check (it was added in C1, after the last drill). Fixed in `scripts/drills/lib.sh`: a running
+  container without a health check counts as healthy, like in the deploy's `wait_healthy`.
+- **Reads were slower than in the 2026-12-13 rerun:** product list p50 174 ms / p95 953 ms (then 42 / 116 ms), 95
+  dropped iterations. Cause not known. There was no baseline warm-up after the deploy, and Loki + Alloy are new since
+  then; neither was tested as the cause (todo).
+
+k6 result: [12-19 1612Z](../loadtest/results/2026-12-19-1612Z-baseline-100rps.json).
