@@ -2,6 +2,7 @@ package com.flashsale.order.catalog;
 
 import java.math.BigDecimal;
 import java.net.http.HttpClient;
+import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
@@ -28,14 +29,22 @@ public class CatalogClient {
     public record Reservation(long productId, int quantity, BigDecimal unitPrice, int remaining) {
     }
 
-    private record QuantityRequest(int quantity) {
+    private record ReservationRequest(UUID orderId, int quantity) {
     }
 
-    public Reservation reserve(long productId, int quantity) {
+    /**
+     * Reserves stock under the name (orderId, productId), so it can be released without having seen the answer.
+     *
+     * @throws OutOfStockException         nothing was reserved
+     * @throws UnknownProductException     nothing was reserved
+     * @throws CatalogUnavailableException unknown outcome: the stock may be reserved, or still become reserved after
+     *                                     this call gave up (incident 015). The caller must release it.
+     */
+    public Reservation reserve(UUID orderId, long productId, int quantity) {
         try {
             return rest.post()
                     .uri("/internal/inventory/{id}/reserve", productId)
-                    .body(new QuantityRequest(quantity))
+                    .body(new ReservationRequest(orderId, quantity))
                     .retrieve()
                     .onStatus(status -> status.isSameCodeAs(HttpStatus.CONFLICT), (request, response) -> {
                         throw new OutOfStockException(productId);
@@ -50,11 +59,12 @@ public class CatalogClient {
         }
     }
 
-    public void release(long productId, int quantity) {
+    /** Safe to call whatever happened to the reserve, and more than once: catalog releases by reservation. */
+    public void release(UUID orderId, long productId, int quantity) {
         try {
             rest.post()
                     .uri("/internal/inventory/{id}/release", productId)
-                    .body(new QuantityRequest(quantity))
+                    .body(new ReservationRequest(orderId, quantity))
                     .retrieve()
                     .toBodilessEntity();
         } catch (ResourceAccessException | RestClientResponseException e) {

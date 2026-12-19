@@ -145,7 +145,8 @@ class ProductCacheIT {
         long id = createProduct("12.00", 10);
         assertThat(get("/api/products/" + id).getBody()).containsEntry("available", 10);
 
-        post("/internal/inventory/" + id + "/reserve", Map.of("quantity", 3), false);
+        post("/internal/inventory/" + id + "/reserve",
+                Map.of("orderId", UUID.randomUUID(), "quantity", 3), false);
 
         assertThat(get("/api/products/" + id).getBody()).as("stock right after a reserve")
                 .containsEntry("available", 7);

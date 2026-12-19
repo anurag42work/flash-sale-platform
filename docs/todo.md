@@ -5,14 +5,13 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
 
 ## High
 
-- [ ] **Reserved stock can still leak.** Incident 003 (step 2.2) fixed the lost event, and a failed order
-  transaction now releases its reservations. Still open: catalog times out *after* reserving, or order-service
-  crashes between reserve and commit, so the stock stays reserved with no order. The reconciliation job (2.6) can't
-  see these (there is no order row). Fix: reservations with a TTL in catalog (reserved_until + a sweeper), confirmed
-  by the order. → Continuation plan. **Proven on the VM: [incident 015](incidents/015-reservation-timeout-leak.md)**
-  (28 of 100 units lost at 200 shoppers, 2026-12-04); fix planned in C2. **The crash form too:** failure drill 4
-  rerun (2026-12-13 15:14:58Z, [failure-drills.md](failure-drills.md#reruns-after-the-fixes-2026-12-13-60edf59)):
-  1 unit lost when order-service was killed with requests in flight.
+- [ ] **Prove the incident 015 fix on the VM.** Reservation ids, idempotent release and a TTL are written and tested
+  ([incident 015](incidents/015-reservation-timeout-leak.md), [decision 025](decisions/025-reservation-ids.md)). Still
+  to run after the deploy: the 200-shopper flash sale with the stock check PASS (before: 28 and 24 units lost), and
+  drill 4 again (before: 1 unit lost at the kill; it must come back within ~16 minutes).
+- [ ] **A release after a commit with an unknown outcome** (source: decision 025). If the connection breaks exactly while
+  the order commits, order-service releases the stock although the order may exist → that order has no stock. Fix:
+  after such an error, check whether the order exists before releasing (or leave it to the TTL).
 - [ ] **A payment timeout is not proof that nobody was charged** (source: step 2.5). Payments FAILED with
   `PROVIDER_UNAVAILABLE` may have been charged by a real provider after we gave up. Needs a reconciliation job that
   asks the provider for the final status (refund or confirm) and/or provider webhooks. The 2.6 job only asks

@@ -4,6 +4,8 @@ import com.flashsale.common.event.OrderCreated;
 import com.flashsale.common.web.PageResponse;
 import com.flashsale.order.catalog.CatalogClient;
 import com.flashsale.order.catalog.CatalogClient.Reservation;
+import com.flashsale.order.catalog.OutOfStockException;
+import com.flashsale.order.catalog.UnknownProductException;
 import com.flashsale.order.order.OrderDtos.CreateOrderRequest;
 import com.flashsale.order.order.OrderDtos.OrderLine;
 import com.flashsale.order.order.OrderDtos.OrderResponse;
@@ -54,33 +56,41 @@ public class OrderService {
      * The caller gets 202 Accepted: payment happens later, driven by the event.
      *
      * <p>The catalog calls stay outside the transaction on purpose: no DB connection is held while waiting on HTTP.
-     * If the transaction fails, the reservations are released (best effort).
      *
-     * <p>Remaining gap: if this service crashes between reserving and committing, the stock stays reserved.
-     * The saga (2.3) and the reconciliation job (2.6) cover that.
+     * <p>The order id is generated first, so every reservation has a name (orderId + productId) that this service
+     * knows even when catalog's answer never arrives (incident 015). Whatever goes wrong before the order is saved,
+     * the reservations are released by that name. If this service crashes, or the release fails too, catalog gives the
+     * stock back itself: a reservation that no OrderCreated confirms expires after its TTL.
      */
     public OrderResponse create(UUID userId, CreateOrderRequest request) {
+        UUID orderId = UUID.randomUUID();
         List<Reservation> reserved = new ArrayList<>();
-        try {
-            for (OrderLine line : request.items()) {
-                reserved.add(catalog.reserve(line.productId(), line.quantity()));
+        List<OrderLine> toRelease = new ArrayList<>(); // lines that hold stock at catalog, or might
+        for (OrderLine line : request.items()) {
+            try {
+                reserved.add(catalog.reserve(orderId, line.productId(), line.quantity()));
+                toRelease.add(line);
+            } catch (OutOfStockException | UnknownProductException e) {
+                releaseAll(orderId, toRelease); // catalog said no: this line took nothing, the earlier ones did
+                throw e;
+            } catch (RuntimeException e) {
+                toRelease.add(line); // no answer is not a "no": catalog may have reserved it, or may do so later
+                releaseAll(orderId, toRelease);
+                throw e;
             }
-        } catch (RuntimeException e) {
-            releaseAll(reserved); // compensate: give back what this order already took
-            throw e;
         }
 
-        Order order = Order.pending(userId, clock.instant());
+        Order order = Order.pending(orderId, userId, clock.instant());
         reserved.forEach(r -> order.addItem(r.productId(), r.quantity(), r.unitPrice()));
         Order saved;
         try {
             saved = tx.execute(status -> {
-                Order o = orders.save(order); // the UUID id is assigned here
+                Order o = orders.save(order);
                 outbox.add(OrderCreated.TOPIC, o.getId(), OrderCreated.TYPE, OrderCreated.VERSION, toEvent(o));
                 return o;
             }); // order + outbox row commit together, or neither does
         } catch (RuntimeException e) {
-            releaseAll(reserved);
+            releaseAll(orderId, toRelease);
             throw e;
         }
         ordersPlaced.increment(); // after the commit: a rolled-back order is never counted
@@ -120,13 +130,14 @@ public class OrderService {
                 result.getTotalElements(), result.getTotalPages());
     }
 
-    private void releaseAll(List<Reservation> reserved) {
-        for (Reservation r : reserved) {
+    private void releaseAll(UUID orderId, List<OrderLine> lines) {
+        for (OrderLine line : lines) {
             try {
-                catalog.release(r.productId(), r.quantity());
+                catalog.release(orderId, line.productId(), line.quantity());
             } catch (RuntimeException e) {
-                // Best effort. Lost stock here is the same dual-write gap as above.
-                log.error("Could not release {} units of product {}", r.quantity(), r.productId(), e);
+                // Not lost, only late: the reservation expires at catalog (catalog.reservation.ttl).
+                log.warn("Could not release {} units of product {} for order {}, they come back when the reservation"
+                        + " expires: {}", line.quantity(), line.productId(), orderId, e.toString());
             }
         }
     }

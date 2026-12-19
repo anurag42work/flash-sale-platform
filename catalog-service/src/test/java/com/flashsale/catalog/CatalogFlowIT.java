@@ -120,12 +120,25 @@ class CatalogFlowIT {
     @Test
     void releaseGivesStockBack() {
         long id = createProduct("12.50", 10);
-        reserve(id, 4);
+        Map<String, Object> reservation = Map.of("orderId", UUID.randomUUID(), "quantity", 4);
+        post("/internal/inventory/" + id + "/reserve", reservation, false);
 
-        ResponseEntity<Map<String, Object>> released = post("/internal/inventory/" + id + "/release",
-                Map.of("quantity", 4), false);
+        ResponseEntity<Map<String, Object>> released = post("/internal/inventory/" + id + "/release", reservation,
+                false);
 
-        assertThat(released.getBody()).containsEntry("available", 10);
+        assertThat(released.getBody()).containsEntry("released", 4);
+        assertThat(available(id)).isEqualTo(10);
+    }
+
+    @Test
+    void reserveWithoutAnOrderIdReturns400() {
+        long id = createProduct("12.50", 10);
+
+        ResponseEntity<Map<String, Object>> response = post("/internal/inventory/" + id + "/reserve",
+                Map.of("quantity", 1), false);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(available(id)).isEqualTo(10);
     }
 
     @Test
@@ -176,7 +189,8 @@ class CatalogFlowIT {
     }
 
     private ResponseEntity<Map<String, Object>> reserve(long id, int quantity) {
-        return post("/internal/inventory/" + id + "/reserve", Map.of("quantity", quantity), false);
+        return post("/internal/inventory/" + id + "/reserve",
+                Map.of("orderId", UUID.randomUUID(), "quantity", quantity), false);
     }
 
     private int available(long id) {

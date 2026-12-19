@@ -18,6 +18,13 @@ WHERE (:'sku' = '' AND p.sku LIKE 'FLASH-%') OR p.sku = :'sku'
 ORDER BY p.id DESC LIMIT 1 \gset
 -- Impossible since V2 (CHECK available >= 0); checked anyway, it is the overselling invariant (incident 001).
 SELECT count(*) AS negative_rows FROM inventory WHERE available < 0 \gset
+-- Reserved, but no order.created yet (incident 015). In a quiet system these belong to no order (a crash, or a release
+-- that failed): the units come back when the reservation expires (15 minutes), so they are waiting, not lost.
+SELECT coalesce(sum(quantity), 0) AS awaiting_expiry FROM reservations
+WHERE product_id = :flash_id AND status = 'RESERVED' \gset
+-- The expiry job runs every minute, so a reservation still open 5 minutes after its TTL means the job doesn't work.
+SELECT count(*) AS overdue_reservations FROM reservations
+WHERE status = 'RESERVED' AND expires_at < now() - interval '5 minutes' \gset
 
 \connect order_db
 -- Orders that hold the flash product's stock: every status except FAILED (a FAILED order's stock is released by
@@ -51,14 +58,17 @@ SELECT count(*) AS payment_outbox_unsent FROM outbox WHERE sent_at IS NULL \gset
 \echo
 \echo 'Flash product' :flash_sku '(id' :flash_id '), started with' :stock 'units'
 SELECT :'flash_available'::int AS available_now, :'held_units'::int AS held_by_orders,
+       :'awaiting_expiry'::int AS awaiting_expiry,
        :'confirmed_orders'::int AS confirmed, :'pending_orders'::int AS pending, :'failed_orders'::int AS failed,
        :'buyers'::int AS buyers;
 
 SELECT name AS "check", actual, expected, CASE WHEN ok THEN 'PASS' ELSE 'FAIL' END AS result
 FROM (VALUES
   ('catalog: products with available < 0', :'negative_rows', '0', :negative_rows = 0),
-  ('flash: available + units held by orders = start stock', (:flash_available + :held_units)::text, :'stock',
-     :flash_available + :held_units = :stock),
+  ('flash: available + held by orders + awaiting expiry = start stock',
+     (:flash_available + :held_units + :awaiting_expiry)::text, :'stock',
+     :flash_available + :held_units + :awaiting_expiry = :stock),
+  ('catalog: reservations open > 5 min after their TTL', :'overdue_reservations', '0', :overdue_reservations = 0),
   ('flash: confirmed units <= start stock', :'confirmed_units', '<= ' || :'stock', :confirmed_units <= :stock),
   ('flash: users with more than one order', :'duplicate_buyers',
      CASE WHEN :one_order = 1 THEN '0' ELSE 'skipped' END, :one_order = 0 OR :duplicate_buyers = 0),

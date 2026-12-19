@@ -32,9 +32,9 @@ spring:
       ddl-auto: validate
   kafka:
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
-    # Consumer only (order.failed); key and value are Strings, the value is the event envelope as JSON.
+    # Consumer only (order.created, order.failed); key and value are Strings, the value is the event envelope as JSON.
     consumer:
-      # All catalog-service instances share this group: each order.failed partition goes to one of them.
+      # All catalog-service instances share this group: each partition goes to one of them.
       group-id: catalog-service
       # A new consumer group starts at the oldest event, so nothing published before the first start is skipped.
       auto-offset-reset: earliest
@@ -48,7 +48,7 @@ spring:
     template:
       observation-enabled: true
     producer:
-      # Only used to publish failed records to order.failed.DLT (incident 004). Same settings as the other services.
+      # Only used to publish failed records to the DLTs (incident 004). Same settings as the other services.
       acks: all
       properties:
         enable.idempotence: true
@@ -67,12 +67,22 @@ catalog:
     jitter: ${CATALOG_CACHE_JITTER:10s}
     # "No such product" is remembered this long: a flood of unknown ids hits the database once per id.
     not-found-ttl: ${CATALOG_CACHE_NOT_FOUND_TTL:30s}
+  reservation:
+    # A reservation is confirmed by order.created, normally within seconds. Without it for this long, its stock goes
+    # back on sale (incident 015). Longer = lost units come back later; shorter = a Kafka outage can outlast it.
+    ttl: ${RESERVATION_TTL:15m}
+    expiry-interval: ${RESERVATION_EXPIRY_INTERVAL:60s}
+    expiry-batch: ${RESERVATION_EXPIRY_BATCH:100}
   kafka:
-    # Topic order.failed.DLT. One broker locally and on the VM, so 1 replica.
+    # Topics order.failed.DLT and order.created.DLT. One broker locally and on the VM, so 1 replica.
     partitions: ${CATALOG_TOPIC_PARTITIONS:3}
     replicas: ${CATALOG_TOPIC_REPLICAS:1}
 
 management:
+  observations:
+    enable:
+      # Every run of the reservation expiry job would be a trace of its own and bury the real ones.
+      "[tasks.scheduled.execution]": false
   tracing:
     sampling:
       # Share of requests traced. 1.0 = every request; under load set TRACING_SAMPLING_PROBABILITY=0.1 in .env
