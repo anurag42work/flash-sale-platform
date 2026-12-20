@@ -6,9 +6,8 @@ import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
-import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
-import org.springframework.web.client.RestClientResponseException;
+import org.springframework.web.client.RestClientException;
 
 /**
  * Calls catalog-service's internal inventory API. Every call has a connect and a read timeout: without them a
@@ -53,8 +52,9 @@ public class CatalogClient {
                         throw new UnknownProductException(productId);
                     })
                     .body(Reservation.class);
-        } catch (ResourceAccessException | RestClientResponseException e) {
-            // Connection refused, timeout, or any other error status from catalog.
+        } catch (RestClientException e) {
+            // Connection refused, timeout, any other error status, or an answer that can't be read to its end (incident
+            // 020: the timeout fires during the body). The parent class on purpose: that last case has no subclass.
             throw new CatalogUnavailableException(e);
         }
     }
@@ -67,7 +67,7 @@ public class CatalogClient {
                     .body(new ReservationRequest(orderId, quantity))
                     .retrieve()
                     .toBodilessEntity();
-        } catch (ResourceAccessException | RestClientResponseException e) {
+        } catch (RestClientException e) {
             throw new CatalogUnavailableException(e);
         }
     }
