@@ -104,6 +104,17 @@ push to main ──> deploy.yml: ci (calls ci.yml) ──> publish (5 images, am
   failures get hidden ("green" after a silent rollback), and it's easy to get wrong for DB migrations: Flyway
   migrations only go forward. Possible later, once there's alerting (Day 4).
 
+## 7b. Warm up after the deploy with a script (chosen, C2b) vs inside each service
+- A 200-user flash sale on freshly started services had 132 unexpected answers, on warm ones 0
+  ([performance.md](../performance.md)). `deploy.sh` now ends with `scripts/vm/warm-up.sh`: 40 rounds of real requests.
+  If the last round still has unexpected answers the job is red, but the new version keeps running.
+- Cost: every deploy takes about 4 minutes longer and leaves 20 users and 1600 orders for the product `WARMUP-STOCK`.
+  Users can already reach the new version while it warms up.
+- **Alternative:** each service warms itself up before it reports "ready". No user reaches a cold service, but it
+  needs code in five services, and an order can only be warmed up when the other services are running too.
+- **Alternative:** two sets of containers, switch Nginx when the new one is warm (blue/green). No user notices the
+  deploy, but it needs about twice the memory for the services.
+
 ## 8. Guard rails
 - `concurrency: production` (no cancel): two pushes never deploy at the same time; the second waits.
 - `environment: production` in the deploy job: GitHub shows a deployment history with the URL, and you can add

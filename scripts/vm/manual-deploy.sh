@@ -97,6 +97,9 @@ reload_grafana_datasources "$ENV_FILE"
 log "Removing dangling images from earlier builds (keeps the disk from filling up)"
 docker image prune -f >/dev/null
 
+# Healthy is not yet fast (C2b), as in deploy.sh.
+bash "$SRC/scripts/vm/warm-up.sh" || die "warm-up failed (see above). The new version IS running: check compose logs"
+
 log "Status"
 compose ps --format 'table {{.Name}}\t{{.Status}}'
 echo

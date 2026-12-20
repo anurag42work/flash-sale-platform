@@ -32,6 +32,14 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
   down. Server side (Prometheus, 4 min per run): gateway p50 4 / 10 / 9 / 4 / 7 ms and p95 20 / 40 / 36 / 19 / 28 ms, in the same
   order. So the services are a little slower in the slow runs, but most of the extra 55-130 ms is outside their measured
   time: network, laptop or Nginx, not separated yet. Next slow run: measure the connect time from the laptop during it.
+- [ ] **A flash sale right after a deploy fails** (source: C2b, 2026-12-20). 200 users, same service code: 132 unexpected
+  answers on freshly started services, 0 after 6 min of 100 RPS ([performance.md](performance.md), flash sale). The
+  readiness check says "healthy" long before the services are fast. → C2b: `deploy.sh` runs `warm-up.sh` (40 rounds: 0
+  unexpected after a restart). Still open: prove it with a real deploy. Users can reach the services during the warm-up.
+- [ ] **4 orders answered 500 "Unexpected error" in a burst** (source: C2b, 2026-12-20 09:05Z, 10 warm-up rounds). Every other
+  failed catalog call was a clean 503. Log: 4 × `IOException: closed` while reading catalog's answer. Probably the 2 s read
+  timeout fired after the headers had arrived: Spring then throws a plain `RestClientException`, which `CatalogClient`
+  doesn't catch. Prove it with a test (headers at once, body too late), then answer 503. → C2b, next.
 - [ ] **A connection broken mid-request answers 500** (source: failure drill 4 rerun, 2026-12-13). 3 ×
   `POST /api/orders` at the SIGKILL second: gateway `Connection prematurely closed BEFORE response` (2) /
   `Connection reset` (1) → 500. Not incident 017's case (the service was reachable) and not 503 (the outcome is
