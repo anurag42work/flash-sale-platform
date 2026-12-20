@@ -98,6 +98,13 @@ jobs:
       # After e2e, so the metrics have real traffic: targets up, real metric/label names, alerts, Grafana dashboards.
       - name: Observability (Prometheus targets, metric names, Grafana dashboards, one trace per order)
         run: bash scripts/ci/stack.sh obs-check
+      # Proves that the script works (requests, limits, expected answers), not how long a warm-up must be: that is
+      # measured on the VM. After obs-check, which looks for the e2e order's own trace and log lines.
+      - name: Warm-up script (3 rounds)
+        env:
+          ENV_FILE: ${{ runner.temp }}/flashsale-stack/.env
+          ROUNDS: "3"
+        run: bash scripts/vm/warm-up.sh
       - name: Container status and logs
         if: failure()
         run: bash scripts/ci/stack.sh logs
