@@ -110,6 +110,10 @@ push to main ──> deploy.yml: ci (calls ci.yml) ──> publish (5 images, am
   If the last round still has unexpected answers the job is red, but the new version keeps running.
 - Cost: every deploy takes about 4 minutes longer and leaves 20 users and 1600 orders for the product `WARMUP-STOCK`.
   Users can already reach the new version while it warms up.
+- **A change to `deploy.sh` itself works one deploy later:** the VM starts the `deploy.sh` of the version that is running,
+  and bash has read all of it before it checks out the new commit. So the deploy that added the warm-up (`e521ec3`)
+  didn't warm up. Starting the new script after the checkout would fix that, but a broken `deploy.sh` would then
+  take effect at once; kept as it is.
 - **Alternative:** each service warms itself up before it reports "ready". No user reaches a cold service, but it
   needs code in five services, and an order can only be warmed up when the other services are running too.
 - **Alternative:** two sets of containers, switch Nginx when the new one is warm (blue/green). No user notices the

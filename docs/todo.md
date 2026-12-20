@@ -35,7 +35,7 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
 - [ ] **A flash sale right after a deploy fails** (source: C2b, 2026-12-20). 200 users, same service code: 132 unexpected
   answers on freshly started services, 0 after 6 min of 100 RPS ([performance.md](performance.md), flash sale). The
   readiness check says "healthy" long before the services are fast. → C2b: `deploy.sh` runs `warm-up.sh` (40 rounds: 0
-  unexpected after a restart). Still open: prove it with a real deploy. Users can reach the services during the warm-up.
+  unexpected after a restart). Still open: prove it with a real deploy (the first one, `e521ec3`, still ran the old `deploy.sh`: 84 unexpected). Users can reach the services during the warm-up.
 - [ ] **4 orders answered 500 "Unexpected error" in a burst** (source: C2b, 2026-12-20 09:05Z, 10 warm-up rounds). Every other
   failed catalog call was a clean 503. Log: 4 × `IOException: closed` while reading catalog's answer. Probably the 2 s read
   timeout fired after the headers had arrived: Spring then throws a plain `RestClientException`, which `CatalogClient`
