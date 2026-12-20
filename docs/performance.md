@@ -43,6 +43,13 @@ How to run: [runbook section 15](deploy/oracle-vm.md) (rate tests), section 16 (
 | 2026-12-03 | 009 after (repeat) | 200 | 200.1 | 47 ms | 112 ms | 208 ms | 0.00 | 81 | **Passed**, 0 dropped: first passing 200 RPS baseline. Catalog 1 of 10 active, pending 0, held avg 3.5 ms, 61 borrows/s. List hits 94.4 %, product 68.5 %. [JSON](../loadtest/results/2026-12-03-1506Z-baseline-200rps.json) |
 | 2026-12-03 | 009 after (repeat) | 200 | 200.0 | 46 ms | 116 ms | 244 ms | 0.00 | 82 | **Passed**, 0 dropped. Same as the run before. Redis during hold: 1461 keys, 3.04 MB, 0 evicted. [JSON](../loadtest/results/2026-12-03-1521Z-baseline-200rps.json) |
 | 2026-12-03 | 009 after, next step up (warm) | 300 | 287.3 | 649 ms | 1866 ms | 3234 ms | 0.00 | 97 | **FAILED** (p95 of every type). 3826 dropped: all 400 VUs waiting. No errors: requests queue, nothing times out. [JSON](../loadtest/results/2026-12-03-1532Z-baseline-300rps.json) |
+| 2026-12-20 | 019 after (`d9742b0`), warm-up after the deploy | 100 | 100.0 | 113 ms | 286 ms | 549 ms | 0.00 | – | Not compared. 0 dropped. [JSON](../loadtest/results/2026-12-20-0630Z-baseline-100rps.json) |
+| 2026-12-20 | 019 after | 100 | 100.0 | 48 ms | 66 ms | 105 ms | 0.00 | ~53 (**) | **Passed**, 0 dropped. Fastest list request 41 ms (2026-12-13: 20 ms): probably a longer network path that day. [JSON](../loadtest/results/2026-12-20-0646Z-baseline-100rps.json) |
+
+(**) `vmstat` repeats its 2 header lines about every 20 rows, and the runbook's command counted them as 100 % busy: it
+printed 56 % over 64 samples for 60 real ones, which is (56 × 64 − 4 × 100) / 60 ≈ 53 %. The earlier CPU values in this
+table were probably measured with the same command and are then also a little too high (up to ~3 points at 50 %, ~1 at
+80 %). Fixed in runbook 15 (`vmstat -n`).
 
 (*) Not comparable with each other: 57 % at 50 RPS and 58 % at 100 RPS can't both be right for twice the load. The idle VM
 measured **21 %** (2026-12-01, `vmstat`, no load), and the 50 RPS sample probably caught part of k6's setup (200 BCrypt

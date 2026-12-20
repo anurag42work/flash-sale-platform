@@ -289,3 +289,21 @@ Same setup (100 RPS, hold 6 m), product 440038, killed 16:06:14Z, started again 
   then; neither was tested as the cause (todo).
 
 k6 result: [12-19 1612Z](../loadtest/results/2026-12-19-1612Z-baseline-100rps.json).
+
+---
+
+## Drill 4 after the incident 019 fix (2026-12-20, `d9742b0`)
+Same setup (100 RPS, hold 6 m), product 450039, killed 06:58:10Z, started again 06:58:33Z.
+
+- **All 8 invariant checks PASS:** stock 96 807 available + 3 193 held = 100 000, 0 units waiting for expiry, lag 0, DLT 0.
+- **No accepted order lost:** k6 counted 3562 successful order requests; the database has 3193 + 369 (FAILED) = 3562.
+- **Idempotency keys:** 0 IN_PROGRESS with an order. Abandoned keys 1 before and 1 after: this kill left no new one. The
+  takeover was shown separately with a key made by hand ([incident 019](incidents/019-stuck-idempotency-keys.md)).
+- Users: orders 10.41 % errors (414 requests), p95 2050 ms; reads 0 errors. Statuses not collected from Nginx.
+- **Recovery:** 49 s after the kill; the script printed RECOVERED (the Loki fix in `lib.sh` works).
+- **Reads:** product list p50 103 ms / p95 272 ms. The run just before, without a drill, had 48 / 60 ms, but the warm-up
+  before that had 110 / 280 ms. So slow and fast runs alternate and the drill itself is not shown to be the cause (todo).
+
+k6 results: warm-up [0630Z](../loadtest/results/2026-12-20-0630Z-baseline-100rps.json), without a drill
+[0646Z](../loadtest/results/2026-12-20-0646Z-baseline-100rps.json), drill
+[0703Z](../loadtest/results/2026-12-20-0703Z-baseline-100rps.json).

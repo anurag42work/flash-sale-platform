@@ -24,13 +24,12 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
 
 ## Medium
 
-- [ ] **Prove the incident 019 fix on the VM** ([incident 019](incidents/019-stuck-idempotency-keys.md)). Fixed and tested.
-  After the deploy: drill 4 again; the check "IN_PROGRESS although the order exists" must be 0. If the kill leaves an
-  abandoned key, a retry with it must get 202.
-- [ ] **Product reads slower on 2026-12-19 than on 2026-12-13** (source: drill 4 after the 015 fix). Same load (100 RPS),
-  product list p50 174 ms / p95 953 ms, before 42 / 116 ms. Cause unknown. Measure before C2b: `baseline.js` 100 RPS
-  without a drill, a warm-up run first, with `vmstat` and `docker stats` on the VM. New since 2026-12-13: Loki + Alloy
-  (C1) and the 015 fix.
+- [x] **Prove the incident 019 fix on the VM** → **Done** (2026-12-20): drill 4 passes every check, and a retry with a key
+  made to look abandoned got 202 ([incident 019](incidents/019-stuck-idempotency-keys.md)).
+- [ ] **Some 100 RPS runs have slow product reads, others don't** (source: drill 4 after the 015 fix). Product list p50 / p95:
+  42 / 116 ms (2026-12-13, drill), 174 / 953 (2026-12-19, drill), then on 2026-12-20 110 / 280 (warm-up), **48 / 60** (no
+  drill), 103 / 272 (drill). The good run has Loki + Alloy and the 015 + 019 fixes, so they don't always slow reads
+  down. Next: compare the server-side times in Prometheus for the same windows, to tell the network from the server.
 - [ ] **A connection broken mid-request answers 500** (source: failure drill 4 rerun, 2026-12-13). 3 ×
   `POST /api/orders` at the SIGKILL second: gateway `Connection prematurely closed BEFORE response` (2) /
   `Connection reset` (1) → 500. Not incident 017's case (the service was reachable) and not 503 (the outcome is
