@@ -29,7 +29,9 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
 - [ ] **Some 100 RPS runs have slow product reads, others don't** (source: drill 4 after the 015 fix). Product list p50 / p95:
   42 / 116 ms (2026-12-13, drill), 174 / 953 (2026-12-19, drill), then on 2026-12-20 110 / 280 (warm-up), **48 / 60** (no
   drill), 103 / 272 (drill). The good run has Loki + Alloy and the 015 + 019 fixes, so they don't always slow reads
-  down. Next: compare the server-side times in Prometheus for the same windows, to tell the network from the server.
+  down. Server side (Prometheus, 4 min per run): gateway p50 4 / 10 / 9 / 4 / 7 ms and p95 20 / 40 / 36 / 19 / 28 ms, in the same
+  order. So the services are a little slower in the slow runs, but most of the extra 55-130 ms is outside their measured
+  time: network, laptop or Nginx, not separated yet. Next slow run: measure the connect time from the laptop during it.
 - [ ] **A connection broken mid-request answers 500** (source: failure drill 4 rerun, 2026-12-13). 3 ×
   `POST /api/orders` at the SIGKILL second: gateway `Connection prematurely closed BEFORE response` (2) /
   `Connection reset` (1) → 500. Not incident 017's case (the service was reachable) and not 503 (the outcome is
@@ -84,7 +86,8 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
   (runbook 15). A client allow-list would avoid it, at the cost of a bypass in the gateway.
 - [ ] **The idle VM uses 21 % CPU** (source: step 4.3, `vmstat` with no load). One known contributor: Kafka's health
   check starts a JVM (`kafka-broker-api-versions.sh`) every 15 s. Measure before changing (e.g. a cheaper check, longer
-  interval). → step 4.4 candidate.
+  interval). → step 4.4 candidate. Measured 2026-12-20 (`docker stats`): the Kafka container jumps to 65-100 % of one core for
+  ~4 s, about every 19 s, on a VM with 2 cores.
 
 ## Low
 
