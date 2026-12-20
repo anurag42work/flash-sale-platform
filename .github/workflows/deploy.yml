@@ -83,7 +83,7 @@ jobs:
   deploy:
     needs: publish
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20 # up to 10 min until healthy + ~4 min warm-up
     environment:
       name: production
       url: https://${{ vars.DOMAIN }}

@@ -10,7 +10,7 @@
 #
 # Steps: check the sha -> check out that commit (compose file + configs match the images) -> IMAGE_TAG=<sha> in .env
 # (the old one is kept as PREVIOUS_IMAGE_TAG for rollback.sh) -> pull -> up -> wait healthy -> reload Prometheus
-# (config + alert rules of this commit) and Grafana's datasources -> remove older images.
+# (config + alert rules of this commit) and Grafana's datasources -> remove older images -> warm up the services.
 # Secrets are NOT created here: run manual-deploy.sh once on a new VM.
 set -euo pipefail
 
@@ -80,6 +80,13 @@ main() {
     | grep -v -e ":$sha\$" ${previous:+-e ":$previous\$"} \
     | xargs -r docker image rm >/dev/null 2>&1 || true
   docker image prune -f >/dev/null
+
+  # Healthy is not yet fast: a flash sale on cold services failed (C2b). Users can already reach the new version
+  # during the warm-up. A rollback to a commit from before C2b has no such script.
+  if [ -f "$SRC/scripts/vm/warm-up.sh" ]; then
+    bash "$SRC/scripts/vm/warm-up.sh" \
+      || die "warm-up failed (see above). $sha IS deployed and running, but not proven fast. Check compose logs, then run warm-up.sh again or rollback.sh"
+  fi
 
   log "Deployed $sha"
   compose ps --format 'table {{.Name}}\t{{.Status}}'

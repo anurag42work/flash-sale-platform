@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Warms up freshly started services (C2b). Run on the VM as ubuntu, when all containers are healthy:
+# Warms up freshly started services (C2b). deploy.sh runs it at the end of every deploy (~4 minutes). By hand, on the
+# VM as ubuntu, when all containers are healthy:
 #
 #   bash /opt/flashsale/src/scripts/vm/warm-up.sh
 #
@@ -11,9 +12,12 @@
 # stop falling, the services are warm. One round:
 #   40  orders through the gateway for WARMUP-STOCK  -> 202: token check, order, outbox, Kafka, payment. Real orders.
 #   260 orders straight to order-service for WARMUP-EMPTY (0 units) -> 409: order -> catalog -> stock row. Saves no
-#       order. Past the gateway, because it allows 2 orders/s per user.
+#       order. Past the gateway, because it allows 2 orders/s per user. Marked "not sampled", so they do not push
+#       useful traces out of Zipkin (it keeps 50 000 spans, and production traces every request).
 #   100 product reads through the gateway -> 200.
 # Leaves behind per run: 20 users (warmup-...@example.com) and 40 x ROUNDS orders.
+# 40 rounds because that was measured: 200-user flash sale after a restart had 37 unexpected answers with 10 rounds
+# and 0 with 40 (docs/performance.md).
 #
 # Fails when the last round still has unexpected answers. Earlier rounds may have some: that is the cold start.
 set -euo pipefail
@@ -22,7 +26,7 @@ set -euo pipefail
 ROOT=${ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}
 ENV_FILE=${ENV_FILE:-/opt/flashsale/.env}
 GATEWAY=${GATEWAY:-http://127.0.0.1:8080}
-ROUNDS=${ROUNDS:-10}
+ROUNDS=${ROUNDS:-40}
 PARALLEL=${PARALLEL:-10}
 USERS=20
 
@@ -157,7 +161,8 @@ for ((round = 1; round <= ROUNDS; round++)); do
       uuid
       key=$UUID
       uuid
-      add soldout "$ORDER_SERVICE/api/orders" /dev/null "$empty_order" "X-User-Id: $UUID" "Idempotency-Key: $key"
+      add soldout "$ORDER_SERVICE/api/orders" /dev/null "$empty_order" "X-User-Id: $UUID" "Idempotency-Key: $key" \
+        "traceparent: 00-${UUID//-/}-${key:0:8}${key:24:8}-00" # last 00 = not sampled
     done
   done
   round_start=$(date +%s%N)

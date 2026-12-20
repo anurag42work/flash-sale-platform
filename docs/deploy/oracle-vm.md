@@ -295,6 +295,8 @@ Pipeline and alternatives: [decision 012](../decisions/012-ci-cd.md). In short:
 - a PR runs `ci.yml`: `test` (mvn verify) and `stack` (all 8 containers + e2e on the runner)
 - a push to `main` runs `deploy.yml`: CI → 5 images (amd64 + arm64) to `ghcr.io/<owner>/flashsale/<service>:<sha>` →
   SSH → `scripts/vm/deploy.sh <sha>` → smoke test over HTTPS
+- `deploy.sh` ends with `scripts/vm/warm-up.sh` (~4 minutes, also after a rollback or a change of `.env`): don't start
+  a load test before it prints `Deployed <sha>`
 
 ### One-time setup
 **1. A key pair only for GitHub Actions** (laptop, PowerShell; no passphrase, because CI can't type one):
@@ -392,6 +394,7 @@ columns and tables, and don't rename or drop them in the same release as the cod
 | deploy: `connect ... timed out` | VM stopped, wrong `VM_HOST`, or port 22 closed in the security list |
 | deploy: `unauthorized` / `denied` at pull | A package isn't public, or isn't linked to the repo. Package page → Package settings → Change visibility → Public |
 | deploy: `not healthy after 600 s` (300 s before step 4.1) | The new version doesn't start: the job log shows the diagnostics. Roll back, then fix forward |
+| deploy: `warm-up failed` | The new version runs, but requests still fail: the last round in the job log lists them (e.g. `3 soldout 503`). Check that service's logs, then run `warm-up.sh` again or roll back |
 | smoke test fails, deploy step was green | The stack is healthy but not reachable from outside: Nginx (`systemctl status nginx`), certificate, DNS |
 | `stack` job fails, `test` is green | A runtime-only problem: the job log has `docker compose logs` of every container |
 | You can log in with the CI key and get a shell | The `restrict,command=...` prefix is missing in `authorized_keys`: fix it at once |
