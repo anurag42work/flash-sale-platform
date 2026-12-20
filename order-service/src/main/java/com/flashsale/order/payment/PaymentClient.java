@@ -5,9 +5,8 @@ import java.net.http.HttpClient;
 import java.util.UUID;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
-import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
-import org.springframework.web.client.RestClientResponseException;
+import org.springframework.web.client.RestClientException;
 
 /**
  * Calls payment-service's internal API (step 2.6). Connect and read timeouts, like CatalogClient: a slow
@@ -47,7 +46,7 @@ public class PaymentClient {
                 throw new PaymentServiceUnavailableException("Empty answer for order " + orderId, null);
             }
             return status;
-        } catch (ResourceAccessException | RestClientResponseException e) {
+        } catch (RestClientException e) { // the parent class: also an answer that breaks off half-way (incident 020)
             throw new PaymentServiceUnavailableException("payment-service could not be asked about order " + orderId, e);
         }
     }

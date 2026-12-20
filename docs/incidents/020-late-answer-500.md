@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Reproduced in tests (2026-12-20), fix next |
+| Status | **Fixed, proven in tests** (2026-12-20). Not provoked again on the VM: it needs a timeout in the middle of an answer |
 | Service | order-service (`CatalogClient`, `PaymentClient`) |
 | Found by | Flash sale, 200 users, 2026-12-20 09:05Z (10 warm-up rounds, [performance.md](../performance.md)) |
 | Related | [incident 015](015-reservation-timeout-leak.md) (timeout = unknown outcome), [incident 017](017-unavailable-dependency-500.md) (503, not 500) |
@@ -33,12 +33,22 @@ wait for a later run.
 `CatalogClientTest` and `PaymentClientTest` (no Docker): a real HTTP server sends the headers and the first bytes at
 once, and holds the rest back until after the read timeout (500 ms in the test).
 
-| Test | Before the fix |
-|---|---|
-| complete answer | passes |
-| no answer at all | passes (`CatalogUnavailableException`) |
-| catalog: body too late | **fails**: `RestClientException` |
-| payment: body too late | **fails**: `RestClientException` |
+| Test | Before the fix | After |
+|---|---|---|
+| complete answer | passes | passes |
+| no answer at all | passes (`CatalogUnavailableException`) | passes |
+| catalog: body too late | **fails**: `RestClientException` | passes (`CatalogUnavailableException`) |
+| payment: body too late | **fails**: `RestClientException` | passes (`PaymentServiceUnavailableException`) |
+
+`OrderControllerTest.catalogDownReturns503` covers the rest of the way: `CatalogUnavailableException` → 503.
 
 ## Fix
-Next commit.
+Both clients catch `RestClientException`, the parent class of everything `RestClient` throws. The outcome of the call is
+unknown, exactly as for a timeout without an answer, so it takes the same path: release the reservation, answer 503.
+
+An answer that arrives completely but can't be read as JSON is now a 503 too. That could hide a real bug behind "try
+again later", but the log line "Catalog call failed" still names the exception.
+
+**Alternatives**
+- A longer read timeout: the error gets rarer, not impossible, and every slow call holds its thread longer.
+- Catch `RestClientException` in `ApiExceptionHandler`: fixes the 500, but not the reconciliation job.

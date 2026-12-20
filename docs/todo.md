@@ -38,7 +38,7 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
   unexpected after a restart). The first
   deploy with it, `e521ec3`, still ran the old `deploy.sh`: 84 unexpected. Known limit: users can reach the services
   during the warm-up.
-- [ ] **4 orders answered 500 "Unexpected error" in a burst** (source: C2b, 2026-12-20 09:05Z, 10 warm-up rounds). Every other
+- [x] **4 orders answered 500 "Unexpected error" in a burst** → **Done** (2026-12-20) (source: C2b, 2026-12-20 09:05Z, 10 warm-up rounds). Every other
   failed catalog call was a clean 503. Log: 4 × `IOException: closed` while reading catalog's answer. Reproduced in
   tests: [incident 020](incidents/020-late-answer-500.md), fix on `incident/020-late-body-500`.
 - [ ] **A connection broken mid-request answers 500** (source: failure drill 4 rerun, 2026-12-13). 3 ×
