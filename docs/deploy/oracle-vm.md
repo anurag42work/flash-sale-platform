@@ -617,12 +617,12 @@ Other scripts use the same steps, with their name in 6a:
 | Script | What it measures | Setup | Progress line | Hold |
 |---|---|---|---|---|
 | `loadtest/baseline.js` | the mix (step 4.3) | 200 users | `baseline` | 5 min |
-| `loadtest/order-list.js` | only `GET /api/orders?size=20` (incident 006) | 50 users x 20 orders, ~1-2 min | `orderList` | 3 min: in 6b use `vmstat 5 37` instead of `vmstat 5 61` |
+| `loadtest/order-list.js` | only `GET /api/orders?size=20` (incident 006) | 50 users x 20 orders, ~1-2 min | `orderList` | 3 min: in 6b use `vmstat -n 5 37` instead of `vmstat -n 5 61` |
 
 **6b (VM-2):** as soon as the `baseline` progress line appears on the laptop, start the CPU measurement. It waits 60 s
 (the ramp) and then measures the 5-minute hold; it prints one line at the end:
 ```bash
-sleep 60; vmstat 5 61 | awk 'NR > 3 { busy += 100 - $15; n++ } END { printf "VM CPU busy: %.0f %% (avg of %d samples)\n", busy / n, n }'
+sleep 60; vmstat -n 5 61 | awk 'NR > 3 { busy += 100 - $15; n++ } END { printf "VM CPU busy: %.0f %% (avg of %d samples)\n", busy / n, n }'
 ```
 
 **6c (Browser):** during the hold, look at Grafana (time range "Last 15 minutes", refresh 30 s) and note per dashboard:
@@ -733,7 +733,7 @@ During each run keep Task Manager open on the laptop (k6 memory, CPU). Stop goin
   the highest clean count,
 - or the run fails for a reason on the VM side (unexpected answers > 0): that is a result, record it and stop.
 
-**VM-2 (optional, during the burst):** `vmstat 1 120` started a few seconds before the sale starts (k6 printed "sale
+**VM-2 (optional, during the burst):** `vmstat -n 1 120` started a few seconds before the sale starts (k6 printed "sale
 starts in N s"); note the highest `us + sy`.
 
 ### Step 4 (VM-1): the "after" check of each flash-sale run
@@ -755,7 +755,7 @@ k6 run -e BASE_URL=https://<DOMAIN> -e RPS=200 loadtest/volume.js
 ```
 **VM-2:** as soon as the `volume` progress line appears (after setup: 200 users, ~1 min), measure the 10 minutes:
 ```bash
-vmstat 5 121 | awk 'NR > 3 { busy += 100 - $15; n++ } END { printf "VM CPU busy: %.0f %% (avg of %d samples)\n", busy / n, n }'
+vmstat -n 5 121 | awk 'NR > 3 { busy += 100 - $15; n++ } END { printf "VM CPU busy: %.0f %% (avg of %d samples)\n", busy / n, n }'
 ```
 **Browser:** Grafana as in section 15 step 6c; also watch dashboard 3 (consumer lag, outbox) and the JVM heap over
 the 10 minutes (does anything keep growing?).

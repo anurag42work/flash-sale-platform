@@ -43,6 +43,13 @@ How to run: [runbook section 15](deploy/oracle-vm.md) (rate tests), section 16 (
 | 2026-12-03 | 009 after (repeat) | 200 | 200.1 | 47 ms | 112 ms | 208 ms | 0.00 | 81 | **Passed**, 0 dropped: first passing 200 RPS baseline. Catalog 1 of 10 active, pending 0, held avg 3.5 ms, 61 borrows/s. List hits 94.4 %, product 68.5 %. [JSON](../loadtest/results/2026-12-03-1506Z-baseline-200rps.json) |
 | 2026-12-03 | 009 after (repeat) | 200 | 200.0 | 46 ms | 116 ms | 244 ms | 0.00 | 82 | **Passed**, 0 dropped. Same as the run before. Redis during hold: 1461 keys, 3.04 MB, 0 evicted. [JSON](../loadtest/results/2026-12-03-1521Z-baseline-200rps.json) |
 | 2026-12-03 | 009 after, next step up (warm) | 300 | 287.3 | 649 ms | 1866 ms | 3234 ms | 0.00 | 97 | **FAILED** (p95 of every type). 3826 dropped: all 400 VUs waiting. No errors: requests queue, nothing times out. [JSON](../loadtest/results/2026-12-03-1532Z-baseline-300rps.json) |
+| 2026-12-20 | 019 after (`d9742b0`), warm-up after the deploy | 100 | 100.0 | 113 ms | 286 ms | 549 ms | 0.00 | – | Not compared. 0 dropped. [JSON](../loadtest/results/2026-12-20-0630Z-baseline-100rps.json) |
+| 2026-12-20 | 019 after | 100 | 100.0 | 48 ms | 66 ms | 105 ms | 0.00 | ~53 (**) | **Passed**, 0 dropped. Fastest list request 41 ms (2026-12-13: 20 ms): probably a longer network path that day. [JSON](../loadtest/results/2026-12-20-0646Z-baseline-100rps.json) |
+
+(**) `vmstat` repeats its 2 header lines about every 20 rows, and the runbook's command counted them as 100 % busy: it
+printed 56 % over 64 samples for 60 real ones, which is (56 × 64 − 4 × 100) / 60 ≈ 53 %. The earlier CPU values in this
+table were probably measured with the same command and are then also a little too high (up to ~3 points at 50 %, ~1 at
+80 %). Fixed in runbook 15 (`vmstat -n`).
 
 (*) Not comparable with each other: 57 % at 50 RPS and 58 % at 100 RPS can't both be right for twice the load. The idle VM
 measured **21 %** (2026-12-01, `vmstat`, no load), and the 50 RPS sample probably caught part of k6's setup (200 BCrypt
@@ -74,6 +81,7 @@ Design: [decision 021](decisions/021-flash-sale-volume-tests.md). Rows are added
 | 2026-12-19 | 200 | 100 | 70 | 21 | **107** | 7 / 0 (+1 after 409) | 8 ms | 10759 ms | **FAIL**: 76, expected 100; 4 idempotency keys IN_PROGRESS | – | **FAILED** (`flash_unexpected`, 2 sign-ups failed). Before the 015 fix (`d43c3ef`): **24 units lost**. Order p50 9222 ms. [JSON](../loadtest/results/2026-12-19-0400Z-flash-sale-200users.json) |
 | 2026-12-19 | 20 | 10 | 10 | 10 | 0 | 2 / 0 | 0 ms | 2174 ms | not in the output sent | – | Warm-up after the 015 deploy (`8744fdf`), all thresholds passed. Order p50 2128 ms. [JSON](../loadtest/results/2026-12-19-1548Z-flash-sale-20users.json) |
 | 2026-12-19 | 200 | 100 | 85 | 48 | **67** | 7 / 0 (+8 after 409) | 7 ms | 5883 ms | Stock **PASS: 100**; the only FAIL is 4 idempotency keys IN_PROGRESS, left from before this run | – | **After the 015 fix** (`8744fdf`): **0 units lost**. Still FAILED in k6 (`flash_unexpected`): catalog is still slow under the burst (C2b). 95 orders: 90 confirmed, 5 FAILED with their units released; 10 available at the end. 4 orders came from retries after an error. Order p50 4286 ms. Lag 0, DLT 0. [Incident 015](incidents/015-reservation-timeout-leak.md). [JSON](../loadtest/results/2026-12-19-1552Z-flash-sale-200users.json) |
+| 2026-12-20 | 200 | 100 | 100 | 100 | **0** | 11 / 0 (+9 after 409) | 4 ms | 2721 ms | **All PASS** | ~100 for ~2 s | **First passing 200-user run** (`d9742b0`), on JVMs warm from ~25 min of 100 RPS runs and a drill. Order p50 1910 ms. 101 orders (1 from a retry after 409): 89 confirmed, 12 FAILED with their units released. Longest wait for a catalog DB connection 114 ms, longest held 127 ms, 0 pool timeouts: the hot row is not the main cost in this run. Whether the warm JVMs made the difference to 2026-12-19 is not tested yet (C2b). [JSON](../loadtest/results/2026-12-20-0718Z-flash-sale-200users.json) |
 
 **Volume** (`loadtest/volume.js`): the baseline mix at a constant rate for 10 minutes.
 
