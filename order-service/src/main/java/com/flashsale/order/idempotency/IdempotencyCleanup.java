@@ -10,7 +10,7 @@ import org.springframework.stereotype.Component;
 
 /**
  * Deletes keys older than the TTL so the table doesn't grow forever. One DELETE, served by the created_at index.
- * Also clears keys stuck IN_PROGRESS after a crash (they return 409 until then).
+ * Also clears keys left IN_PROGRESS by a crash that no retry took over (incident 019).
  *
  * <p>With several order-service instances each one runs it; that's harmless (the DELETEs are idempotent).
  */

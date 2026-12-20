@@ -62,6 +62,10 @@ spring:
 idempotency:
   # Keys (and stored responses) are kept this long; a retry within it gets the same order back.
   ttl: ${IDEMPOTENCY_TTL:24h}
+  # A key IN_PROGRESS for longer than this was left behind by a crash (incident 019): a retry may take it over. Above the
+  # gateway's 15 s response timeout, so a normal retry never meets a request that is still running. Too short would
+  # only waste work, not create a second order: the first request checks that the key is still its own.
+  abandoned-after: ${IDEMPOTENCY_ABANDONED_AFTER:1m}
   # Every hour at minute 15.
   cleanup-cron: "${IDEMPOTENCY_CLEANUP_CRON:0 15 * * * *}"
 

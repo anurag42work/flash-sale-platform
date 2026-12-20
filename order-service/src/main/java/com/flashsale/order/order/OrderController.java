@@ -52,7 +52,8 @@ class OrderController {
         String key = IdempotencyService.requireKey(idempotencyKey);
 
         Result<OrderResponse> result = idempotency.execute(user, key, request, OrderResponse.class,
-                HttpStatus.ACCEPTED.value(), () -> orders.create(user, request));
+                HttpStatus.ACCEPTED.value(),
+                (orderId, storeResponse) -> orders.create(orderId, user, request, storeResponse));
 
         OrderResponse created = result.body();
         ResponseEntity.BodyBuilder response = ResponseEntity.status(result.status())

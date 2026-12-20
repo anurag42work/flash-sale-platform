@@ -8,8 +8,8 @@
 # Docker's restart policy does not restart a container stopped with docker kill, so the script starts it again
 # after DOWN_S.
 # Look for (verify-invariants.sh afterwards): orders lost or duplicated, stock reserved without an order (the crash
-# form of incident 015), idempotency keys left IN_PROGRESS (the cleanup only removes keys after 24 h), outbox rows
-# committed before the crash but published only after the restart.
+# form of incident 015), idempotency keys left IN_PROGRESS (expected after a crash; since incident 019 a retry takes
+# them over after 1 minute), outbox rows committed before the crash but published only after the restart.
 set -euo pipefail
 # shellcheck source=scripts/drills/lib.sh
 . "$(dirname "$0")/lib.sh"
