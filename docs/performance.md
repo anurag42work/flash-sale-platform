@@ -45,6 +45,7 @@ How to run: [runbook section 15](deploy/oracle-vm.md) (rate tests), section 16 (
 | 2026-12-03 | 009 after, next step up (warm) | 300 | 287.3 | 649 ms | 1866 ms | 3234 ms | 0.00 | 97 | **FAILED** (p95 of every type). 3826 dropped: all 400 VUs waiting. No errors: requests queue, nothing times out. [JSON](../loadtest/results/2026-12-03-1532Z-baseline-300rps.json) |
 | 2026-12-20 | 019 after (`d9742b0`), warm-up after the deploy | 100 | 100.0 | 113 ms | 286 ms | 549 ms | 0.00 | – | Not compared. 0 dropped. [JSON](../loadtest/results/2026-12-20-0630Z-baseline-100rps.json) |
 | 2026-12-20 | 019 after | 100 | 100.0 | 48 ms | 66 ms | 105 ms | 0.00 | ~53 (**) | **Passed**, 0 dropped. Fastest list request 41 ms (2026-12-13: 20 ms): probably a longer network path that day. [JSON](../loadtest/results/2026-12-20-0646Z-baseline-100rps.json) |
+| 2026-12-20 | same code (`a5901cc`, docs only), warm-up between the cold and the warm flash sale | 100 | 99.9 | 151 ms | 500 ms | 958 ms | 0.00 | – | Not compared. 41 dropped, list p95 525 ms over the threshold. [JSON](../loadtest/results/2026-12-20-0811Z-baseline-100rps.json) |
 
 (**) `vmstat` repeats its 2 header lines about every 20 rows, and the runbook's command counted them as 100 % busy: it
 printed 56 % over 64 samples for 60 real ones, which is (56 × 64 − 4 × 100) / 60 ≈ 53 %. The earlier CPU values in this
@@ -81,7 +82,24 @@ Design: [decision 021](decisions/021-flash-sale-volume-tests.md). Rows are added
 | 2026-12-19 | 200 | 100 | 70 | 21 | **107** | 7 / 0 (+1 after 409) | 8 ms | 10759 ms | **FAIL**: 76, expected 100; 4 idempotency keys IN_PROGRESS | – | **FAILED** (`flash_unexpected`, 2 sign-ups failed). Before the 015 fix (`d43c3ef`): **24 units lost**. Order p50 9222 ms. [JSON](../loadtest/results/2026-12-19-0400Z-flash-sale-200users.json) |
 | 2026-12-19 | 20 | 10 | 10 | 10 | 0 | 2 / 0 | 0 ms | 2174 ms | not in the output sent | – | Warm-up after the 015 deploy (`8744fdf`), all thresholds passed. Order p50 2128 ms. [JSON](../loadtest/results/2026-12-19-1548Z-flash-sale-20users.json) |
 | 2026-12-19 | 200 | 100 | 85 | 48 | **67** | 7 / 0 (+8 after 409) | 7 ms | 5883 ms | Stock **PASS: 100**; the only FAIL is 4 idempotency keys IN_PROGRESS, left from before this run | – | **After the 015 fix** (`8744fdf`): **0 units lost**. Still FAILED in k6 (`flash_unexpected`): catalog is still slow under the burst (C2b). 95 orders: 90 confirmed, 5 FAILED with their units released; 10 available at the end. 4 orders came from retries after an error. Order p50 4286 ms. Lag 0, DLT 0. [Incident 015](incidents/015-reservation-timeout-leak.md). [JSON](../loadtest/results/2026-12-19-1552Z-flash-sale-200users.json) |
-| 2026-12-20 | 200 | 100 | 100 | 100 | **0** | 11 / 0 (+9 after 409) | 4 ms | 2721 ms | **All PASS** | ~100 for ~2 s | **First passing 200-user run** (`d9742b0`), on JVMs warm from ~25 min of 100 RPS runs and a drill. Order p50 1910 ms. 101 orders (1 from a retry after 409): 89 confirmed, 12 FAILED with their units released. Longest wait for a catalog DB connection 114 ms, longest held 127 ms, 0 pool timeouts: the hot row is not the main cost in this run. Whether the warm JVMs made the difference to 2026-12-19 is not tested yet (C2b). [JSON](../loadtest/results/2026-12-20-0718Z-flash-sale-200users.json) |
+| 2026-12-20 | 200 | 100 | 100 | 100 | **0** | 11 / 0 (+9 after 409) | 4 ms | 2721 ms | **All PASS** | ~100 for ~2 s | **First passing 200-user run** (`d9742b0`), on JVMs warm from ~25 min of 100 RPS runs and a drill. Order p50 1910 ms. 101 orders (1 from a retry after 409): 89 confirmed, 12 FAILED with their units released. Longest wait for a catalog DB connection 114 ms, longest held 127 ms, 0 pool timeouts: the hot row is not the main cost in this run. Whether the warm JVMs made the difference: tested in the next two rows. [JSON](../loadtest/results/2026-12-20-0718Z-flash-sale-200users.json) |
+| 2026-12-20 | 200 | 100 | 68 | 0 | **132** | 5 / 0 | 6 ms | 9733 ms | **All PASS** | – | **COLD: FAILED** (`flash_unexpected`). Same service code (`a5901cc`, only docs changed), first load after the deploy. Order p50 8611 ms. 83 orders (15 from retries after an error): 76 confirmed, 7 FAILED with their units released; 21 available, 3 awaiting expiry. [JSON](../loadtest/results/2026-12-20-0802Z-flash-sale-200users.json) |
+| 2026-12-20 | 200 | 100 | 100 | 100 | **0** | 12 / 0 (+8 after 409) | 6 ms | 2596 ms | **All PASS** | – | **WARM: passed.** Same containers, after 6 min of the 100 RPS mix. Order p50 2201 ms. 100 orders: 81 confirmed, 19 FAILED with their units released. [JSON](../loadtest/results/2026-12-20-0833Z-flash-sale-200users.json) |
+
+**Cold or warm services decide the flash sale (C2b, 2026-12-20).** Three runs on the same service code, in the order
+warm, cold, warm: 0 / 132 / 0 unexpected answers. catalog-service's connection pool (10 connections, 2 s limit) in the
+last two runs, from `pool-evidence.sh`:
+
+| catalog-service | Cold | Warm |
+|---|---|---|
+| Connection held, average / max | 129 / 883 ms | 33 / 247 ms |
+| Wait for a connection, average / max | 905 / 2089 ms | 11 / 163 ms |
+| Pool timeouts (Prometheus estimate) | ~107 | 0 |
+
+Each transaction holds its connection about 4 times longer when cold, so the 10 connections can't serve the burst within
+the 2 s limit. "Cold" means everything that is slow after a restart (JIT, class loading, first use of caches and
+connections); these runs don't separate those parts. It is one cold run; the failing run of 2026-12-19 15:52Z also came
+soon after a deploy, but nobody measured its warm counterpart.
 
 **Volume** (`loadtest/volume.js`): the baseline mix at a constant rate for 10 minutes.
 
