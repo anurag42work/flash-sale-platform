@@ -43,8 +43,14 @@ WHERE oi.product_id = :flash_id \gset
 SELECT count(*) AS duplicate_buyers FROM (
   SELECT o.user_id FROM orders o JOIN order_items oi ON oi.order_id = o.id
   WHERE oi.product_id = :flash_id GROUP BY o.user_id HAVING count(*) > 1) d \gset
--- A key stays IN_PROGRESS when the request died between claim and complete (todo: no short expiry yet).
-SELECT count(*) AS stuck_keys FROM idempotency_keys
+-- The order and its COMPLETED key are saved in one transaction (incident 019), so an unfinished key whose order exists
+-- is impossible; a retry that takes such a key over would create a second order. Keys from before V8 have no order_id
+-- and are not counted.
+SELECT count(*) AS unfinished_keys_with_order FROM idempotency_keys k JOIN orders o ON o.id = k.order_id
+WHERE k.status = 'IN_PROGRESS' \gset
+-- Left behind by a request that died before its order was saved. Harmless: a retry takes the key over after 1 minute,
+-- else the 24 h cleanup removes it. Printed as information, not checked.
+SELECT count(*) AS abandoned_keys FROM idempotency_keys
 WHERE status = 'IN_PROGRESS' AND updated_at < now() - interval '1 minute' \gset
 SELECT count(*) AS order_outbox_old FROM outbox
 WHERE sent_at IS NULL AND created_at < now() - interval '1 minute' \gset
@@ -72,8 +78,10 @@ FROM (VALUES
   ('flash: confirmed units <= start stock', :'confirmed_units', '<= ' || :'stock', :confirmed_units <= :stock),
   ('flash: users with more than one order', :'duplicate_buyers',
      CASE WHEN :one_order = 1 THEN '0' ELSE 'skipped' END, :one_order = 0 OR :duplicate_buyers = 0),
-  ('order: idempotency keys IN_PROGRESS > 1 min', :'stuck_keys', '0', :stuck_keys = 0),
+  ('order: idempotency keys IN_PROGRESS although the order exists', :'unfinished_keys_with_order', '0',
+     :unfinished_keys_with_order = 0),
   ('order: outbox rows unsent > 1 min', :'order_outbox_old', '0', :order_outbox_old = 0),
   ('payment: outbox rows unsent > 1 min', :'payment_outbox_old', '0', :payment_outbox_old = 0)
 ) AS t(name, actual, expected, ok);
 \echo 'Outbox rows unsent right now (any age): order' :order_outbox_unsent ', payment' :payment_outbox_unsent
+\echo 'Abandoned idempotency keys (a retry takes them over, else deleted after 24 h):' :abandoned_keys

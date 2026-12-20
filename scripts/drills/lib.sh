@@ -52,7 +52,7 @@ svc_state() { # <service>
 # One line of database state. "oldest" = age in seconds of the oldest unsent outbox row (0 = none): under load new
 # rows appear all the time, so "unsent = 0" is rare even when healthy; an old row means the relay is stuck.
 db_counts() {
-  local order payment o_unsent o_oldest pending stuck p_unsent p_oldest
+  local order payment o_unsent o_oldest pending abandoned p_unsent p_oldest
   order=$(compose exec -T postgres psql -X -qtA -F ' ' -U postgres -d order_db -c "
     SELECT (SELECT count(*) FROM outbox WHERE sent_at IS NULL),
            (SELECT coalesce(extract(epoch FROM now() - min(created_at))::int, 0) FROM outbox WHERE sent_at IS NULL),
@@ -64,9 +64,9 @@ db_counts() {
     SELECT count(*), coalesce(extract(epoch FROM now() - min(created_at))::int, 0)
     FROM outbox WHERE sent_at IS NULL" 2>/dev/null) \
     || { echo "db unreachable"; return; }
-  read -r o_unsent o_oldest pending stuck <<<"$order"
+  read -r o_unsent o_oldest pending abandoned <<<"$order"
   read -r p_unsent p_oldest <<<"$payment"
-  echo "order outbox unsent $o_unsent (oldest ${o_oldest}s), PENDING $pending, stuck keys $stuck," \
+  echo "order outbox unsent $o_unsent (oldest ${o_oldest}s), PENDING $pending, abandoned keys $abandoned," \
     "payment outbox unsent $p_unsent (oldest ${p_oldest}s)"
 }
 

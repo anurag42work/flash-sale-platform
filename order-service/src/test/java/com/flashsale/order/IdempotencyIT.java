@@ -20,6 +20,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -141,7 +142,7 @@ class IdempotencyIT {
 
         assertThat(ordersOf(user)).as("orders created").isEqualTo(1);
         assertThat(CATALOG.stock(1)).as("stock reserved once").isEqualTo(99);
-        assertThat(statuses).as("first wins (202), others replay (202) or wait (409)").containsOnly(202, 409);
+        assertThat(statuses).as("first wins (202), others replay (202) or wait (409)").isSubsetOf(202, 409);
         assertThat(ids).as("every 202 carries the same order").hasSize(1);
     }
 
@@ -233,7 +234,157 @@ class IdempotencyIT {
                 .containsExactly("fresh");
     }
 
+    /**
+     * Incident 019: a key left IN_PROGRESS without an order. The order fails (out of stock) and deleting the key fails
+     * too, as with a lost DB connection; a crash before the order is saved leaves the same row behind. The retry must
+     * work once the key is clearly abandoned, not after the 24 h cleanup.
+     */
+    @Test
+    void abandonedKeyCanBeRetried() {
+        CATALOG.product(1, "10.00", 1);
+        UUID user = UUID.randomUUID();
+        String key = UUID.randomUUID().toString();
+
+        ResponseEntity<Map<String, Object>> failed = leaveKeyBehind(user, key);
+        String statusAfterFailure = keyStatus(user, key);
+        CATALOG.product(1, "10.00", 5); // restocked
+        makeKeyOld(user, key);
+        ResponseEntity<Map<String, Object>> retry = post(user, key, order(1, 2));
+
+        System.out.printf("%n=== INCIDENT 019: key abandoned for 5 min (%s), retry -> %s, orders=%d ===%n%n",
+                statusAfterFailure, retry.getStatusCode().value(), ordersOf(user));
+        assertThat(statusAfterFailure).as("the setup really left the key behind").isEqualTo("IN_PROGRESS");
+        assertThat(failed.getBody()).as("the failed delete doesn't hide the real error")
+                .containsEntry("code", "OUT_OF_STOCK");
+        assertThat(retry.getStatusCode()).as("retry with the abandoned key").isEqualTo(HttpStatus.ACCEPTED);
+        assertThat(ordersOf(user)).isEqualTo(1);
+        assertThat(CATALOG.stock(1)).as("stock reserved once").isEqualTo(3);
+    }
+
+    /**
+     * Incident 019: the order and its key must be saved together. When the key can't be marked COMPLETED, no order may
+     * stay behind: the client got an error, and a retry that takes over the key would create a second order.
+     */
+    @Test
+    void orderIsNotSavedWithoutItsStoredResponse() {
+        CATALOG.product(1, "10.00", 10);
+        UUID user = UUID.randomUUID();
+        String key = UUID.randomUUID().toString();
+
+        ResponseEntity<Map<String, Object>> failed =
+                blockKeyWrites(user, "UPDATE", () -> post(user, key, order(1, 2)));
+        long ordersAfterFailure = ordersOf(user);
+        int stockAfterFailure = CATALOG.stock(1);
+        ResponseEntity<Map<String, Object>> retry = post(user, key, order(1, 2));
+
+        System.out.printf("%n=== INCIDENT 019: key can't be completed -> %s, orders=%d, stock=%d (start 10, qty 2);"
+                + " retry -> %s, orders=%d ===%n%n", failed.getStatusCode().value(), ordersAfterFailure,
+                stockAfterFailure, retry.getStatusCode().value(), ordersOf(user));
+        assertThat(failed.getStatusCode().is5xxServerError()).as("the setup really broke the request").isTrue();
+        assertThat(ordersAfterFailure).as("orders left by the failed request").isZero();
+        assertThat(stockAfterFailure).as("stock given back").isEqualTo(10);
+        assertThat(retry.getStatusCode()).as("retry with the same key").isEqualTo(HttpStatus.ACCEPTED);
+        assertThat(ordersOf(user)).as("orders after the retry").isEqualTo(1);
+    }
+
+    /**
+     * Incident 019: the first request was only slow, not dead, and a retry took its key over. The first one must notice
+     * before it saves: one order, and its reserved stock goes back.
+     */
+    @Test
+    void slowFirstRequestThatLostItsKeySavesNothing() throws Exception {
+        CATALOG.product(1, "10.00", 10);
+        CATALOG.delayReserves(1_000); // both requests wait this long at catalog, so the first one finishes first
+        UUID user = UUID.randomUUID();
+        String key = UUID.randomUUID().toString();
+
+        CompletableFuture<ResponseEntity<Map<String, Object>>> first =
+                CompletableFuture.supplyAsync(() -> post(user, key, order(1, 2)));
+        awaitKeyRow(user, key);
+        makeKeyOld(user, key);
+        ResponseEntity<Map<String, Object>> retry = post(user, key, order(1, 2));
+        ResponseEntity<Map<String, Object>> slow = first.get(10, TimeUnit.SECONDS);
+        ResponseEntity<Map<String, Object>> third = post(user, key, order(1, 2));
+
+        assertThat(retry.getStatusCode()).as("the retry that took over").isEqualTo(HttpStatus.ACCEPTED);
+        assertThat(slow.getStatusCode()).as("the slow first request").isEqualTo(HttpStatus.CONFLICT);
+        assertThat(slow.getBody()).containsEntry("code", "IDEMPOTENCY_KEY_IN_PROGRESS");
+        assertThat(third.getBody().get("id")).as("later retries replay the saved order")
+                .isEqualTo(retry.getBody().get("id"));
+        assertThat(ordersOf(user)).as("orders created").isEqualTo(1);
+        assertThat(CATALOG.stock(1)).as("the slow request gave its stock back").isEqualTo(8);
+    }
+
+    /** Incident 019: many retries find the same abandoned key at once. Exactly one takes it over. */
+    @Test
+    void concurrentRetriesOfAnAbandonedKeyCreateOneOrder() throws Exception {
+        CATALOG.product(1, "10.00", 1);
+        UUID user = UUID.randomUUID();
+        String key = UUID.randomUUID().toString();
+        leaveKeyBehind(user, key);
+        CATALOG.product(1, "10.00", 100); // restocked
+        makeKeyOld(user, key);
+
+        List<ResponseEntity<Map<String, Object>>> responses = concurrently(20, () -> post(user, key, order(1, 2)));
+
+        // 409s are possible, not certain: when the takeover finishes first, every other retry is a replay.
+        assertThat(responses.stream().map(r -> r.getStatusCode().value()).toList())
+                .as("one takes over (202), the others wait (409) or replay (202)").contains(202).isSubsetOf(202, 409);
+        assertThat(responses.stream().filter(r -> r.getStatusCode() == HttpStatus.ACCEPTED)
+                .map(r -> r.getBody().get("id")).collect(Collectors.toSet()))
+                .as("every 202 carries the same order").hasSize(1);
+        assertThat(ordersOf(user)).as("orders created").isEqualTo(1);
+        assertThat(CATALOG.stock(1)).as("stock reserved once").isEqualTo(98);
+    }
+
+    /** A key from before the order_id column (V8) may already have an order, so nobody may take it over. */
+    @Test
+    void abandonedKeyFromBeforeTheMigrationIsNotTakenOver() {
+        CATALOG.product(1, "10.00", 1);
+        UUID user = UUID.randomUUID();
+        String key = UUID.randomUUID().toString();
+        leaveKeyBehind(user, key);
+        CATALOG.product(1, "10.00", 5); // restocked
+        makeKeyOld(user, key);
+        jdbc.update("UPDATE idempotency_keys SET order_id = NULL WHERE user_id = ? AND idem_key = ?", user, key);
+
+        ResponseEntity<Map<String, Object>> retry = post(user, key, order(1, 2));
+
+        assertThat(retry.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(retry.getBody()).containsEntry("code", "IDEMPOTENCY_KEY_IN_PROGRESS");
+        assertThat(ordersOf(user)).isZero();
+    }
+
     // ---- helpers ----
+
+    /** An order of 2 units fails (product 1 must have fewer) and its key can't be deleted: it stays IN_PROGRESS. */
+    private ResponseEntity<Map<String, Object>> leaveKeyBehind(UUID user, String key) {
+        return blockKeyWrites(user, "DELETE", () -> post(user, key, order(1, 2)));
+    }
+
+    /** Five minutes without progress: longer than idempotency.abandoned-after. */
+    private void makeKeyOld(UUID user, String key) {
+        jdbc.update("UPDATE idempotency_keys SET created_at = now() - interval '5 minutes',"
+                + " updated_at = now() - interval '5 minutes' WHERE user_id = ? AND idem_key = ?", user, key);
+    }
+
+    /** Runs the request while Postgres refuses this user's DELETE or UPDATE on idempotency_keys (a trigger throws). */
+    private <T> T blockKeyWrites(UUID user, String operation, Supplier<T> request) {
+        jdbc.execute("CREATE OR REPLACE FUNCTION test_block_key_write() RETURNS trigger LANGUAGE plpgsql AS"
+                + " $$ BEGIN RAISE EXCEPTION 'blocked by the test'; END $$");
+        jdbc.execute("CREATE TRIGGER test_block_key_write BEFORE " + operation + " ON idempotency_keys"
+                + " FOR EACH ROW WHEN (OLD.user_id = '" + user + "') EXECUTE FUNCTION test_block_key_write()");
+        try {
+            return request.get();
+        } finally {
+            jdbc.execute("DROP FUNCTION test_block_key_write() CASCADE"); // drops the trigger too
+        }
+    }
+
+    private String keyStatus(UUID user, String key) {
+        return jdbc.queryForObject("SELECT status FROM idempotency_keys WHERE user_id = ? AND idem_key = ?",
+                String.class, user, key);
+    }
 
     static Map<String, Object> order(long productId, int quantity) {
         return Map.of("items", List.of(Map.of("productId", productId, "quantity", quantity)));

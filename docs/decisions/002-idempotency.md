@@ -18,8 +18,7 @@ decisions below are about what the server does with that key.
   survives restarts. The primary key gives a hard uniqueness guarantee.
 - **Cost:** one INSERT, one UPDATE, and the replay SELECT per create, all on the database we already have.
 - **Complexity:** low. Plain SQL, tested with the same Testcontainers Postgres.
-- **Limit:** the key and the order aren't written in one transaction (see 4), so there is a small
-  window that needs the IN_PROGRESS + cleanup handling.
+- The key can be completed in the same transaction as the order (section 7), which a second store can't do.
 
 ### B. Redis (`SET key value NX EX 86400`)
 - **Correctness:** good, but weaker. Redis is configured with `allkeys-lru` here, so a key can be
@@ -105,16 +104,40 @@ decisions below are about what the server does with that key.
 | Store | Postgres | Redis `SET NX EX` | Durable, no eviction risk, no new dependency |
 | Claim | `INSERT ... ON CONFLICT DO NOTHING` | catch duplicate-key error | One statement, no exception as control flow |
 | On failure | delete key | store error (Stripe) | Retry can succeed after restock/recovery; failures have no lasting effect |
-| Transactions | short separate statements | one big transaction | Claim visible at once, no connection held during HTTP |
+| Transactions | claim on its own; complete together with the order (section 7) | one big transaction | Claim visible at once, no connection held during HTTP, no order without its stored response |
+| Abandoned key | a retry takes it over after 1 minute (section 7) | wait for the 24 h cleanup | The buyer can finish the purchase; the order id on the key keeps it to one order |
 | Scope | per user | global | No collisions, no cross-user leak |
 | Hash | parsed request as JSON | raw bytes | Formatting differences aren't a different purchase |
 
 No performance numbers here. The measured results are in incident 002 (correctness only: 1 order
 and stock reserved once, on 3 of 3 runs, including 20 concurrent requests).
 
+## 7. A key left IN_PROGRESS (added 2026-12-20, [incident 019](../incidents/019-stuck-idempotency-keys.md))
+Section 4 left a gap: a crash between claim and complete blocked the key until the 24 h cleanup.
+
+### A. Complete the key in the order's transaction + a retry takes over an abandoned key (chosen)
+- The order, its outbox row and the COMPLETED key commit together. So an IN_PROGRESS key **never has an order**, and
+  running the request again is safe.
+- The key row carries the order id of the request that owns it. A key IN_PROGRESS for more than 1 minute can be taken over
+  by a retry with the same body: one conditional UPDATE writes the retry's own order id.
+- If the first request was only slow, its UPDATE to COMPLETED finds another order id, changes 0 rows, and its order is
+  rolled back. So the 1 minute is not a safety limit: too short wastes work, it can't create a second order.
+- The claim itself is still its own short statement (section 4): visible at once, no connection held during HTTP.
+- **Trade-off:** the order code must store the response inside its transaction (`storeResponse` is passed into
+  `OrderService.create`), so order and idempotency are tied more closely.
+
+### B. Only take over old keys, complete the key separately as before
+- Less code. But after a crash between "order saved" and "key completed" the key looks abandoned although the order
+  exists: the retry creates a **second order**.
+
+### C. Find the order of an unfinished key (by the order id on the key) and rebuild the response
+- Also correct for crashes. But every takeover needs this lookup, the response is built in two places, and a slow first
+  request could still save its order after the lookup said "no order".
+
+### D. One transaction around everything
+- See section 4 B: holds a connection during the catalog calls.
+
 ## Not solved here
-- **Crash between claim and complete:** 409 until cleanup (up to about 25h). Possible later: treat
-  IN_PROGRESS rows older than a few minutes as abandoned.
 - **Catalog timeout after it actually reserved:** the key is deleted but the stock stays reserved.
   That's the dual-write problem, which the outbox and saga fix on Day 2 (steps 2.1–2.3).
 - The same idea comes back for Kafka consumers on Day 2 (`processed_events`: an idempotent receiver).

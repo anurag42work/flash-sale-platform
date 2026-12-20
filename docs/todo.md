@@ -24,13 +24,9 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
 
 ## Medium
 
-- [ ] **Idempotency key stuck `IN_PROGRESS` after a busy-pool failure** (source: incident 008). If `release()` or
-  `complete()` finds no connection (2 s), the key stays `IN_PROGRESS` until the 24 h cleanup; a retry with the same key
-  gets 409. No duplicate order, but the client never gets the stored 202 when the order did commit. Fix: claim-row
-  lease (`updated_at` older than N minutes = reclaimable) and store the response in the order transaction. → Continuation plan.
-  **Also after a crash, seen on the VM:** failure drill 4 rerun (2026-12-13) left 2 keys `IN_PROGRESS`, created at
-  15:14:58.006Z/.011Z = the second order-service was killed (same fix; see also the Low item from step 1.7).
-  Drill 4 on 2026-12-19 left one more (4 → 5).
+- [ ] **Prove the incident 019 fix on the VM** ([incident 019](incidents/019-stuck-idempotency-keys.md)). Fixed and tested.
+  After the deploy: drill 4 again; the check "IN_PROGRESS although the order exists" must be 0. If the kill leaves an
+  abandoned key, a retry with it must get 202.
 - [ ] **Product reads slower on 2026-12-19 than on 2026-12-13** (source: drill 4 after the 015 fix). Same load (100 RPS),
   product list p50 174 ms / p95 953 ms, before 42 / 116 ms. Cause unknown. Measure before C2b: `baseline.js` 100 RPS
   without a drill, a warm-up run first, with `vmstat` and `docker stats` on the VM. New since 2026-12-13: Loki + Alloy
@@ -116,8 +112,6 @@ Source: Day 1 review (step 1.8, 2026-11-23) unless noted.
   Fix: cap the order total (or the price) and reject with 422 before reserving.
 - [ ] **Expired/revoked refresh tokens are never deleted.** Add a scheduled cleanup (like the idempotency one)
   and an index on `expires_at`.
-- [ ] **Idempotency key stuck IN_PROGRESS after a crash** → 409 until the hourly cleanup (up to about 25h).
-  Possible: treat IN_PROGRESS older than a few minutes as abandoned. (From step 1.7.)
 - [ ] **Product sort by name/price has no index** (full sort). Fine at 10k rows; measure on Day 4.
 - [ ] **No `aud` (audience) claim in the JWT.** Only one audience exists today; add it if more clients/APIs appear.
 - [ ] **A request with an invalid token on a public route gets 401** (the resource server checks any bearer token).

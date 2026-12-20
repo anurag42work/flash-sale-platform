@@ -83,6 +83,7 @@ Numbers 010-014 are reserved for the next steps (see [What I'd do next](#what-id
 | 016 | Gateway requests hang after a Redis restart | Drill 1, twice: **~1080 × 504** after Redis was back (its client reconnected 91 s later) | Narrowed, not proven: the Redis client reconnects late and the rate limiter's call has no timeout of its own | **Open** | [incident](docs/incidents/016-gateway-redis-reconnect-hang.md) |
 | 017 | Unavailable dependency answered 500 ("our bug") | Drill 4 (order-service killed): **443 × 500**; drill 5 (Postgres restart): 500s on product reads | Gateway: unreachable service → 503 + `Retry-After`; services: lost DB connection (SQLState 08 / 57P0x, measured in a test) → 503 | Drill 4: **419 × 503, 0 × 500**; drill 5: **21 × 503, 0 × 500** | [incident](docs/incidents/017-unavailable-dependency-500.md) |
 | 018 | Circuit-breaker alert never fired | Drill 3: breaker open ~105 s of 125 s, alert only **pending** | Alert on the share of time open (`avg_over_time ... [2m] > 0.5`), promtool test with an open/half-open flip | Drill 3 again: **firing 102 s** into the outage (predicted ~100 s) | [incident](docs/incidents/018-breaker-alert-flapping.md) |
+| 019 | Idempotency key blocked after a crash | Retry with an abandoned key: **409** for up to 24 h; an order could exist without its stored response | Key completed in the order's transaction; a retry takes over a key unfinished for > 1 min, and the old owner can't save any more | Tests: retry → 202, **1 order**, also with 20 retries at once (VM run still to do) | [incident](docs/incidents/019-stuck-idempotency-keys.md) |
 
 Every choice with its alternative and trade-off: [docs/decisions/](docs/decisions/) (25 records).
 
@@ -131,7 +132,7 @@ duplicates, stuck keys, outbox, Kafka lag, dead-letter topics), and how long rec
 | 1 Redis stopped 60 s | nothing while down (rate limiter fails open); **~1080 × 504 after Redis came back** | correct | incident 016 (open) |
 | 2 Kafka stopped 120 s | nothing: 0 errors | correct, 1380 outbox events drained in 32 s | none: the outbox works |
 | 3 Payment provider 5 s for 2 min | nothing: 0 errors; ~1500 orders failed fast instead of hanging | correct, stock released | alert never fired → incident 018, **fixed: fires at 102 s** |
-| 4 order-service killed (SIGKILL) | orders failed while it was down (~50 s) | first round correct; rerun: **1 unit lost, 2 idempotency keys stuck** (requests in flight at the kill); after the 015 fix: **stock correct**, 1 more key stuck | 500 instead of 503 → incident 017, **fixed: 419 × 503**; the crash form of 015, **fixed: the unit came back after its TTL**; stuck keys (open) |
+| 4 order-service killed (SIGKILL) | orders failed while it was down (~50 s) | first round correct; rerun: **1 unit lost, 2 idempotency keys stuck** (requests in flight at the kill); after the 015 fix: **stock correct**, 1 more key stuck | 500 instead of 503 → incident 017, **fixed: 419 × 503**; the crash form of 015, **fixed: the unit came back after its TTL**; stuck keys → incident 019 (fixed, VM run to do) |
 | 5 Postgres restarted | 0.02-0.05 % errors | correct | 500s on a lost connection → incident 017, **fixed: 21 × 503, 0 × 500** |
 
 Nothing was ever duplicated and nothing went to a dead-letter topic.
@@ -296,8 +297,7 @@ for the full flow through `localhost:8080`. The whole stack with observability (
 ## What I'd do next
 
 Open, in the order I'd do them:
-1. **Stuck idempotency keys** (seen in drill 4): treat a key that has been "in progress" for minutes as abandoned. Then
-   **the flash-sale burst**: measure where the seconds go when 200 shoppers order one product, and fix that (candidate:
+1. **The flash-sale burst**: measure where the seconds go when 200 shoppers order one product, and fix that (candidate:
    reserve in Redis with a Lua script instead of queueing on one database row).
 2. **Fix incident 016** (gateway hang after a Redis restart): first a gateway test that restarts Redis under load.
 3. **502 instead of 500** when a service dies in the middle of a request (outcome unknown), and a circuit breaker

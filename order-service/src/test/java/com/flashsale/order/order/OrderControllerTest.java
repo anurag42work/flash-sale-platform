@@ -19,6 +19,7 @@ import com.flashsale.order.catalog.OutOfStockException;
 import com.flashsale.order.idempotency.IdempotencyKeyInProgressException;
 import com.flashsale.order.idempotency.IdempotencyKeyReusedException;
 import com.flashsale.order.idempotency.IdempotencyService;
+import com.flashsale.order.idempotency.IdempotencyService.Action;
 import com.flashsale.order.idempotency.IdempotencyService.Result;
 import com.flashsale.order.order.OrderDtos.OrderResponse;
 import java.math.BigDecimal;
@@ -26,7 +27,6 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
-import java.util.function.Supplier;
 import org.hibernate.TransactionException;
 import org.hibernate.exception.GenericJDBCException;
 import org.junit.jupiter.api.BeforeEach;
@@ -61,8 +61,8 @@ class OrderControllerTest {
     @BeforeEach
     void idempotencyRunsTheAction() {
         given(idempotency.execute(any(), any(), any(), any(), anyInt(), any())).willAnswer(call -> {
-            Supplier<?> action = call.getArgument(5);
-            return new Result<>(call.getArgument(4), action.get(), false);
+            Action<?> action = call.getArgument(5);
+            return new Result<>(call.getArgument(4), action.run(UUID.randomUUID(), response -> { }), false);
         });
     }
 
@@ -84,7 +84,7 @@ class OrderControllerTest {
     @Test
     void createReturns202WithLocation() throws Exception {
         UUID id = UUID.randomUUID();
-        given(orders.create(eq(USER), any())).willReturn(new OrderResponse(id, OrderStatus.PENDING,
+        given(orders.create(any(), eq(USER), any(), any())).willReturn(new OrderResponse(id, OrderStatus.PENDING,
                 new BigDecimal("20.00"), Instant.now(), List.of()));
 
         mvc.perform(asUser(post("/api/orders")).header("Idempotency-Key", KEY).content(ONE_ITEM))
@@ -173,7 +173,7 @@ class OrderControllerTest {
 
     @Test
     void outOfStockReturns409WithCode() throws Exception {
-        given(orders.create(eq(USER), any())).willThrow(new OutOfStockException(1));
+        given(orders.create(any(), eq(USER), any(), any())).willThrow(new OutOfStockException(1));
 
         mvc.perform(asUser(post("/api/orders")).header("Idempotency-Key", KEY).content(ONE_ITEM))
                 .andExpect(status().isConflict())
@@ -183,7 +183,8 @@ class OrderControllerTest {
 
     @Test
     void catalogDownReturns503() throws Exception {
-        given(orders.create(eq(USER), any())).willThrow(new CatalogUnavailableException(new RuntimeException("x")));
+        given(orders.create(any(), eq(USER), any(), any()))
+                .willThrow(new CatalogUnavailableException(new RuntimeException("x")));
 
         mvc.perform(asUser(post("/api/orders")).header("Idempotency-Key", KEY).content(ONE_ITEM))
                 .andExpect(status().isServiceUnavailable());
