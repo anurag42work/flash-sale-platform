@@ -87,6 +87,7 @@ Design: [decision 021](decisions/021-flash-sale-volume-tests.md). Rows are added
 | 2026-12-20 | 200 | 100 | 100 | 100 | **0** | 12 / 0 (+8 after 409) | 6 ms | 2596 ms | **All PASS** | – | **WARM: passed.** Same containers, after 6 min of the 100 RPS mix. Order p50 2201 ms. 100 orders: 81 confirmed, 19 FAILED with their units released. [JSON](../loadtest/results/2026-12-20-0833Z-flash-sale-200users.json) |
 | 2026-12-20 | 200 | 100 | 95 | 68 | **37** | 10 / 0 (+5 after 409) | 7 ms | 4686 ms | **All PASS** | – | **Restarted services + `warm-up.sh`, 10 rounds (4000 requests): FAILED** (`flash_unexpected`), but better than cold. Order p50 3814 ms. 0 catalog pool timeouts, so not the failure of the cold run. 2 orders came from retries after an error. 100 orders: 90 confirmed, 10 FAILED with their units released. [JSON](../loadtest/results/2026-12-20-0905Z-flash-sale-200users.json) |
 | 2026-12-20 | 200 | 100 | 100 | 100 | **0** | 6 / 0 (+14 after 409) | 7 ms | 2655 ms | **All PASS** | – | **Restarted services + `warm-up.sh`, 40 rounds (16 000 requests, 218 s): passed.** Order p50 2057 ms, the same as on warm services. 0 catalog pool timeouts. 102 orders (2 from retries after 409): 94 confirmed, 8 FAILED with their units released. [JSON](../loadtest/results/2026-12-20-0918Z-flash-sale-200users.json) |
+| 2026-12-20 | 200 | 100 | 96 | 20 | **84** | 10 / 0 (+4 after 409) | 9 ms | 10016 ms | **All PASS** | – | **COLD again: FAILED** (`flash_unexpected`). ~5 min after the deploy of `e521ec3`, meant to prove the warm-up in `deploy.sh`, but that deploy still ran the old `deploy.sh` without it (decision 012, 7b). Order p50 8747 ms. 1 order came from a retry after an error. 100 orders: 89 confirmed, 11 FAILED with their units released. [JSON](../loadtest/results/2026-12-20-1002Z-flash-sale-200users.json) |
 
 **Cold or warm services decide the flash sale (C2b, 2026-12-20).** Three runs on the same service code, in the order
 warm, cold, warm: 0 / 132 / 0 unexpected answers. catalog-service's connection pool (10 connections, 2 s limit) in the
@@ -100,7 +101,8 @@ last two runs, from `pool-evidence.sh`:
 
 Each transaction holds its connection about 4 times longer when cold, so the 10 connections can't serve the burst within
 the 2 s limit. "Cold" means everything that is slow after a restart (JIT, class loading, first use of caches and
-connections); these runs don't separate those parts. It is one cold run; the failing run of 2026-12-19 15:52Z also came
+connections); these runs don't separate those parts. A second cold run the same day (10:02Z) failed the same way: 84
+unexpected answers, p95 10016 ms. The failing run of 2026-12-19 15:52Z also came
 soon after a deploy, but nobody measured its warm counterpart.
 
 **Warm-up script (`scripts/vm/warm-up.sh`), each time after a restart of the 5 services:** none / 10 / 40 rounds gave
