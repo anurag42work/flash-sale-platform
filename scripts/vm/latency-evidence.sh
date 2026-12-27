@@ -52,3 +52,16 @@ log "Latency (seconds)"
 query "p50" "histogram_quantile(0.5, sum by (job, uri, le) (increase(http_server_requests_seconds_bucket{$sel}[$window])))"
 query "p95" "histogram_quantile(0.95, sum by (job, uri, le) (increase(http_server_requests_seconds_bucket{$sel}[$window])))"
 query "max" "max by (job, uri) (max_over_time(http_server_requests_seconds_max{$sel}[$window]))"
+
+# The caller's view of the same calls (order-service -> catalog / payment). RestClient records http.client.requests;
+# there is no histogram for it (only http.server.requests has one), so average and max only. A call that timed out
+# has no HTTP status: its status tag is CLIENT_ERROR or IO_ERROR. Client time much longer than the server time of the
+# same uri = the request waited before the server's timer started (client connection pool, network, accept queue, CPU).
+csel="job=~\"$JOBS\",method=\"POST\""
+log "Calls to other services, as the caller saw them (seconds)"
+query "count by status" "round(sum by (job, uri, status) (increase(http_client_requests_seconds_count{$csel}[$window])))"
+query "avg" "sum by (job, uri) (increase(http_client_requests_seconds_sum{$csel}[$window])) / sum by (job, uri) (increase(http_client_requests_seconds_count{$csel}[$window]))"
+query "max" "max by (job, uri, status) (max_over_time(http_client_requests_seconds_max{$csel}[$window]))"
+
+printf '\nCounts come from increase(): extrapolated to the window, and a series that first appears inside the window\n'
+printf '(e.g. the first 503 since the container started) is undercounted, down to 0. Use k6 for exact counts.\n'
