@@ -63,5 +63,18 @@ query "count by status" "round(sum by (job, uri, status) (increase(http_client_r
 query "avg" "sum by (job, uri) (increase(http_client_requests_seconds_sum{$csel}[$window])) / sum by (job, uri) (increase(http_client_requests_seconds_count{$csel}[$window]))"
 query "max" "max by (job, uri, status) (max_over_time(http_client_requests_seconds_max{$csel}[$window]))"
 
+# A stop-the-world GC pause stops every thread of that JVM, the timers of requests in flight included: a pause
+# in order-service lengthens its client calls although the other service was fast. The gc label names the
+# collector: Copy / MarkSweepCompact = Serial GC (the JVM picks it when a container has < 2 CPUs or < 1792 MB),
+# G1 Young / Old Generation = G1. No CPU here: Prometheus scrapes every 15 s, too coarse for a 5 s sale.
+gsel="job=~\"$JOBS\""
+log "JVM: garbage-collection pauses (seconds)"
+query "longest pause, by collector and cause" \
+  "max by (job, gc, cause) (max_over_time(jvm_gc_pause_seconds_max{$gsel}[$window])) > 0"
+query "total paused in the window" "sum by (job) (increase(jvm_gc_pause_seconds_sum{$gsel}[$window]))"
+query "pauses in the window" "round(sum by (job) (increase(jvm_gc_pause_seconds_count{$gsel}[$window])))"
+query "old generation used after GC, max (bytes) vs max size" \
+  "max by (job) (max_over_time(jvm_gc_live_data_size_bytes{$gsel}[$window])) / max by (job) (jvm_gc_max_data_size_bytes{$gsel})"
+
 printf '\nCounts come from increase(): extrapolated to the window, and a series that first appears inside the window\n'
 printf '(e.g. the first 503 since the container started) is undercounted, down to 0. Use k6 for exact counts.\n'
