@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# Where does an order's time go? Server-side latency per service and endpoint for one load-test window (incident 010,
+# docs/incidents/010-hot-stock-key.md). Run on the VM as ubuntu (Prometheus keeps 7 days of data):
+#
+#   bash /opt/flashsale/src/scripts/vm/latency-evidence.sh 2026-12-27T07:38:00Z 2026-12-27T07:39:00Z
+#
+# Before this script is merged: copy it out of the branch (not into /opt/flashsale/src) and point ROOT at the checkout:
+#   ROOT=/opt/flashsale/src bash /opt/flashsale/latency-evidence-test.sh <start> <end>
+#
+# Read-only, same way as pool-evidence.sh: `promtool query instant` inside the Prometheus container, evaluated at
+# <end> over [<start>, <end>]. Only POST requests (orders, reserve, release, sign-up), per job and uri:
+#   - requests by status : how many, and how many were 409 (sold out) or 5xx
+#   - p50 / p95          : from the http_server_requests histograms (bucket bounds: the value is an estimate
+#                          inside its bucket, not an exact measurement)
+#   - max                : the slowest single request (Micrometer's decaying max, so max_over_time is exact enough)
+# Reading it: gateway POST /api/orders ~ what k6 sees minus the network. order-service minus catalog reserve =
+# time spent in order-service itself (idempotency, saving the order). Catalog reserve minus its DB time
+# (pool-evidence.sh: acquire + held) = time spent queued or starved for CPU inside catalog.
+set -euo pipefail
+
+ROOT=${ROOT:-$(cd "$(dirname "$0")/../.." && pwd)}
+ENV_FILE=${ENV_FILE:-/opt/flashsale/.env}
+JOBS=${JOBS:-gateway-service|order-service|catalog-service|auth-service}
+
+# shellcheck source=scripts/vm/lib.sh
+. "$ROOT/scripts/vm/lib.sh"
+compose() { compose_with "$ROOT" --env-file "$ENV_FILE" "$@"; }
+
+[[ $# -eq 2 ]] || die "usage: $0 <start> <end>   (UTC, e.g. 2026-12-27T07:38:00Z 2026-12-27T07:39:00Z)"
+start=$(date -u -d "$1" +%s) || die "start is not a date: $1"
+end=$(date -u -d "$2" +%s) || die "end is not a date: $2"
+(( end > start )) || die "end must be after start"
+window="$((end - start))s"
+sel="job=~\"$JOBS\",method=\"POST\",uri!~\"/actuator.*\""
+
+# query <label> <PromQL>: prints the label, then one line per series ({job=..., uri=...} => value @[time])
+query() {
+  local out
+  printf '  %s\n' "$1"
+  out=$(compose exec -T prometheus promtool query instant --time="$end" http://localhost:9090 "$2")
+  printf '%s\n' "${out:-(no data: metric missing in this window)}" | sed 's/^/      /'
+}
+
+printf 'Window %s .. %s (%s), jobs %s, POST only\n' "$(date -u -d "@$start" +%FT%TZ)" "$(date -u -d "@$end" +%FT%TZ)" \
+  "$window" "$JOBS"
+
+log "Requests"
+query "count by status" \
+  "round(sum by (job, uri, status) (increase(http_server_requests_seconds_count{$sel}[$window])))"
+
+log "Latency (seconds)"
+query "p50" "histogram_quantile(0.5, sum by (job, uri, le) (increase(http_server_requests_seconds_bucket{$sel}[$window])))"
+query "p95" "histogram_quantile(0.95, sum by (job, uri, le) (increase(http_server_requests_seconds_bucket{$sel}[$window])))"
+query "max" "max by (job, uri) (max_over_time(http_server_requests_seconds_max{$sel}[$window]))"
